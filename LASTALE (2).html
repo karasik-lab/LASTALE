@@ -1,0 +1,2695 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LASTALE</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #000;
+    --fg: #f4f0ff;
+    --muted: #8d84a8;
+    box-sizing: border-box;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  html { height: 100%; scroll-padding-top: env(safe-area-inset-top, 0px); }
+  body {
+    margin: 0; height: 100%;
+    background: var(--bg); color: var(--fg);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+    font-family: "Trebuchet MS", "Segoe UI", sans-serif;
+  }
+  canvas { max-width: 96vw; height: auto; border-radius: 4px; }
+  p { margin: 0; font-size: 14px; color: var(--muted); letter-spacing: .04em; }
+  kbd { border: 1px solid var(--muted); border-radius: 4px; padding: 1px 6px; color: var(--fg); }
+</style>
+</head>
+<body>
+<canvas id="game" width="640" height="480"></canvas>
+<p>Ходить: <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> (или стрелки) · <kbd>Z</kbd> осмотреть · <kbd>M</kbd> музыка</p>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+// Комната
+const room = { x: 60, y: 70, w: 520, h: 340 };
+
+// Игрок (x, y — точка под ногами)
+const player = { x: 320, y: 300, dir: 'down', phase: 0, moving: false };
+const SPEED = 170;
+
+// Клавиши по физическому коду — работают и в русской раскладке
+const keys = {};
+const map = {
+  KeyW: 'up', ArrowUp: 'up',
+  KeyS: 'down', ArrowDown: 'down',
+  KeyA: 'left', ArrowLeft: 'left',
+  KeyD: 'right', ArrowRight: 'right'
+};
+addEventListener('keydown', e => {
+  if (map[e.code]) { keys[map[e.code]] = true; e.preventDefault(); }
+});
+addEventListener('keyup', e => {
+  if (map[e.code]) keys[map[e.code]] = false;
+});
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+
+function update(dt) {
+  let dx = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+  let dy = (keys.down ? 1 : 0) - (keys.up ? 1 : 0);
+  player.moving = dx !== 0 || dy !== 0;
+
+  if (player.moving) {
+    const len = Math.hypot(dx, dy);
+    dx /= len; dy /= len;
+    player.x += dx * SPEED * dt;
+    player.y += dy * SPEED * dt;
+    player.phase += dt * 11;
+
+    if (dy > 0) player.dir = 'down';
+    else if (dy < 0) player.dir = 'up';
+    else if (dx > 0) player.dir = 'right';
+    else if (dx < 0) player.dir = 'left';
+  } else {
+    player.phase = 0;
+  }
+
+  // Границы комнаты
+  player.x = Math.max(room.x + 27, Math.min(room.x + room.w - 27, player.x));
+  player.y = Math.max(room.y + 90, Math.min(room.y + room.h - 6, player.y));
+}
+
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+}
+
+function drawRoom() {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // пол
+  const g = ctx.createLinearGradient(0, room.y, 0, room.y + room.h);
+  g.addColorStop(0, '#3a2551');
+  g.addColorStop(1, '#2a1a3d');
+  ctx.fillStyle = g;
+  ctx.fillRect(room.x, room.y, room.w, room.h);
+
+  // мягкая плитка
+  ctx.strokeStyle = 'rgba(255,255,255,0.045)';
+  ctx.lineWidth = 1;
+  for (let x = room.x + 52; x < room.x + room.w; x += 52) {
+    ctx.beginPath(); ctx.moveTo(x, room.y); ctx.lineTo(x, room.y + room.h); ctx.stroke();
+  }
+  for (let y = room.y + 52; y < room.y + room.h; y += 52) {
+    ctx.beginPath(); ctx.moveTo(room.x, y); ctx.lineTo(room.x + room.w, y); ctx.stroke();
+  }
+
+  // стена сверху
+  ctx.fillStyle = '#1d1230';
+  ctx.fillRect(room.x, room.y, room.w, 60);
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.fillRect(room.x, room.y + 56, room.w, 4);
+
+  // виньетка
+  const v = ctx.createRadialGradient(320, 250, 120, 320, 250, 340);
+  v.addColorStop(0, 'rgba(0,0,0,0)');
+  v.addColorStop(1, 'rgba(0,0,0,0.5)');
+  ctx.fillStyle = v;
+  ctx.fillRect(room.x, room.y, room.w, room.h);
+
+  // рамка
+  ctx.strokeStyle = '#f4f0ff';
+  ctx.lineWidth = 4;
+  ctx.lineJoin = 'round';
+  ctx.strokeRect(room.x - 2, room.y - 2, room.w + 4, room.h + 4);
+}
+
+// ---------- Пиксельный морф: тёмный оператор с красными акцентами ----------
+const PAL = {
+  K: '#13141a',  // чёрный
+  N: '#262a33',  // тёмный камуфляж (рукава, ноги)
+  G: '#3a3e48',  // подсумки, гарнитура
+  g: '#e1e4ea',  // белый (надпись)
+  R: '#b3202a',  // красный
+  D: '#d23c3c',  // красные очки
+  A: '#8a8a4c',  // оливковый (прибор на шлеме)
+  S: '#e0b08a',  // кожа
+  W: '#e6e8ec',  // белые полосы
+  Y: '#a9aeb8',  // наколенник
+  y: '#6b717c'   // тень наколенника
+};
+
+const SWID = 18;
+const C = s => { const n = (SWID - s.length) / 2; return '.'.repeat(n) + s + '.'.repeat(n); };
+const R = (a, m, b) => '.' + a + m + b + '.';
+const P = (n, s) => ('.'.repeat(n) + s).padEnd(SWID, '.');
+
+const SPR = {
+  down: [
+    P(7, 'KK.KK'),                      // ПНВ на шлеме
+    C('KKRRKKKK'),
+    C('KKRRRRKKKKKK'),
+    C('KKKKKKKKKKKK'),
+    C('KGGGGGGGGGGK'),                  // кромка шлема
+    C('KGDDDDSDDDGK'),                  // красные очки и наушники
+    C('KGKKKKKKKKGK'),
+    C('KKKKKKKKKK'),
+    C('KKKKKKKKKK'),
+    C('KKKKKK'),                        // шейный гейтор
+    R('NKN', 'KGKKKKKKGK', 'NKN'),
+    R('KNK', 'KKKKKKRRKK', 'KNK'),      // красный логотип
+    R('RRR', 'KGGGKKGGGK', 'RRR'),      // красные повязки на руках
+    R('RRR', 'KGGGKKGGGK', 'RRR'),
+    R('KNK', 'KGGGKKGGGK', 'NKN'),
+    R('NKK', 'KKKKKKKKKK', 'KKN'),
+    R('KNK', 'GGKKKKKKGG', 'KNK'),
+    R('NKN', 'KKKKKKKKKK', 'KNK'),
+    R('KKK', 'KGGKKKKGGK', 'KKK'),
+    R('KKK', 'KKKKKKKKKK', 'KKK')
+  ],
+  up: [
+    C('KAAK'),                          // оливковый прибор
+    C('KKRRRRKK'),
+    C('KKRRRRRRKKKK'),
+    C('KKKKRRKKKKKK'),
+    C('KGKKKKKKKKGK'),
+    C('KGRRRRKKKKGK'),
+    C('KGRRRRKKKKGK'),
+    C('KKKKKKKKKKKK'),
+    C('KKKKKKKK'),
+    C('KKKKKK'),
+    R('NKN', 'KKKKKKKKKK', 'NKN'),
+    R('KNK', 'KGGGGGGGGK', 'KNK'),      // нашивка T.F.B.
+    R('RRR', 'KGgGgGgGGK', 'RRR'),
+    R('RRR', 'KGGGGGGGGK', 'RRR'),
+    R('KNK', 'KKKKKKKKKK', 'NKN'),
+    R('NKK', 'GGKKKKKKGG', 'KKN'),
+    R('KNK', 'KGGGKKGGGK', 'KNK'),
+    R('NKN', 'KKKKKKKKKK', 'KNK'),
+    R('KKK', 'KGGKKKKGGK', 'KKK'),
+    R('KKK', 'KKKKKKKKKK', 'KKK')
+  ],
+  // смотрит вправо; для «влево» отражается
+  side: [
+    P(10, 'KK'),
+    P(5, 'KRRRKKKK'),
+    P(4, 'KRRRKKKKKKK'),
+    P(4, 'KKKKKKKKKKK'),
+    P(4, 'KKKKKKGGGGG'),
+    P(4, 'KKKGGKDDDD'),
+    P(4, 'KKKGGKKKKK'),
+    P(5, 'KKKKKKKK'),
+    P(6, 'KKKKKK'),
+    P(7, 'KKKK'),
+    P(6, 'KKKKKK'),
+    P(6, 'KKKKKK'),
+    P(6, 'KKKKGG'),
+    P(6, 'KKKKGG'),
+    P(6, 'KKKKKK'),
+    P(6, 'KKKKGG'),
+    P(6, 'KKKKGG'),
+    P(6, 'KKKKKK'),
+    P(6, 'KGKKGG'),
+    P(6, 'KKKKKK')
+  ]
+};
+
+// Ноги (9 рядов)
+const LEG = {
+  front: ["NKKNK", "KKNKK", "KKKKK", "KYYYK", "KYyYK", "KKKKK", "WWWWW", "KKKKK", "KKKKK"],
+  backL: ["NKKNK", "KKNKK", "GGKKK", "GGKKK", "GGKNK", "WWWWW", "KKKKK", "WWWWW", "KKKKK"],
+  back:  ["NKKNK", "KKNKK", "KKKKK", "KNKKK", "KKKNK", "WWWWW", "KKKKK", "WWWWW", "KKKKK"],
+  side:  ["NKKK", "KKNK", "KKKK", "KKKY", "KKKY", "KKKK", "WWWW", "KKKK", "KKKK"]
+};
+
+function toCanvas(rows) {
+  const w = Math.max(...rows.map(r => r.length));
+  const c = document.createElement('canvas');
+  c.width = w; c.height = rows.length;
+  const g = c.getContext('2d');
+  rows.forEach((row, yy) => {
+    for (let xx = 0; xx < row.length; xx++) {
+      const col = PAL[row[xx]];
+      if (col) { g.fillStyle = col; g.fillRect(xx, yy, 1, 1); }
+    }
+  });
+  return c;
+}
+const bodyImg = {}, legImg = {};
+for (const k in SPR) bodyImg[k] = toCanvas(SPR[k]);
+for (const k in LEG) legImg[k] = toCanvas(LEG[k]);
+
+const S = 3; // размер «пикселя» на экране
+
+function drawPlayer() {
+  const px = Math.round(player.x), py = Math.round(player.y);
+  const frame = player.moving ? Math.floor(player.phase / 2.2) % 4 : 0;
+  const side = player.dir === 'left' || player.dir === 'right';
+  const img = bodyImg[side ? 'side' : player.dir];
+  const H = img.height;      // 20 рядов тела
+  const LH = 9;              // 9 рядов ног
+
+  // пиксельная тень
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.fillRect(px - S * 6, py - S, S * 12, S);
+  ctx.fillRect(px - S * 8, py - S * 2, S * 16, S);
+
+  ctx.save();
+  ctx.translate(px, py);
+  if (player.dir === 'left') ctx.scale(-1, 1);
+  ctx.imageSmoothingEnabled = false;
+
+  const ox = -SWID * S / 2;
+  const oy = -(H + LH) * S;
+  const rect = (cx, cy, cw, ch, color) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(ox + cx * S, oy + cy * S, cw * S, ch * S);
+  };
+  const spr = (im, cx, cy) => ctx.drawImage(im, ox + cx * S, oy + cy * S, im.width * S, im.height * S);
+
+  // ноги
+  if (side) {
+    if (frame === 1)      { spr(legImg.side, 4, H - 1); spr(legImg.side, 8, H); }
+    else if (frame === 3) { spr(legImg.side, 8, H - 1); spr(legImg.side, 4, H); }
+    else                  { spr(legImg.side, 6, H); spr(legImg.side, 8, H); }
+  } else {
+    const L = player.dir === 'up' ? legImg.backL : legImg.front;
+    const Rg = player.dir === 'up' ? legImg.back : legImg.front;
+    spr(L, 4, H + (frame === 1 ? -1 : 0));
+    spr(Rg, 9, H + (frame === 3 ? -1 : 0));
+  }
+
+  // тело
+  spr(img, 0, 0);
+
+  // рука при взгляде вбок (качается при ходьбе)
+  if (side) {
+    const sh = frame === 1 ? 2 : frame === 3 ? -2 : 0;
+    const ax = 7 + sh;
+    rect(ax, 10, 3, 2, PAL.N);
+    rect(ax, 12, 3, 2, PAL.R);
+    rect(ax, 14, 3, 4, PAL.N);
+    rect(ax + 1, 15, 1, 1, PAL.K);
+    rect(ax, 18, 3, 2, PAL.K);
+  }
+
+  ctx.restore();
+}
+
+// ===================== ПРЕДЫСТОРИЯ (слайды в стиле Undertale) =====================
+let mode = 'intro';
+let gameFade = 0;
+Object.assign(PAL, { B: '#2f6fe0', b: '#8fb8ff', C: '#b9c3d1' });
+
+// LaS — белый арктический отряд
+const LAS_HEAD = [
+  C('KKKKKK'), C('KKKKKKKK'), C('KKKKKKKKKK'), C('KKKKKKKKKKKK'),
+  C('KKKKKKKKKKKK'), C('KKWWWWWWWWKK'), C('KKWWWWWWWWKK'), C('KWWWWWWWWK'),
+  C('WWWWWWWWWWWW'), C('WCWWWWWWCW')
+];
+const LAS_TORSO = [
+  R('WCW', 'WKKKKKKKKW', 'WCW'),
+  R('WWW', 'KKKKKKKBKK', 'WWW'),
+  R('KKK', 'KGGGKKGGGK', 'KKK'),
+  R('KKK', 'KGGGKKGGGK', 'KKK'),
+  R('WCW', 'KGGGKKGGGK', 'WWW'),
+  R('WWW', 'KGGGKKGGGK', 'WCW'),
+  R('WCW', 'KKKKKKKKKK', 'WWW'),
+  R('WWW', 'KKKKKKKKKK', 'WCW'),
+  R('KKK', 'KGGKKKKGGK', 'KKK'),
+  R('KKK', 'KKKKKKKKKK', 'KKK')
+];
+LEG.lasFront = ["WCWWW", "WWWCW", "KKKKK", "WWCWW", "WYYYW", "WYyYW", "WCWWW", "KKKKK", "KKKKK"];
+legImg.lasFront = toCanvas(LEG.lasFront);
+
+// TFB — офицерская фуражка, красные очки
+const TFB_HEAD = [
+  C('KKKKKKKKKKKK'), C('KKKKKKKKKKKKKK'), C('KRRRRggRRRRK'), C('KKKKKKKKKKKK'),
+  C('KGKKKKKKKKGK'), C('KGKKKKKKKKGK'), C('KKKKKKKKKK'), C('KKKKKKKKKK'),
+  C('KKKKKKKK'), C('KKKKKK')
+];
+
+function makeFig(rows, legKey) {
+  const c = document.createElement('canvas'); c.width = 18; c.height = 29;
+  const g = c.getContext('2d');
+  g.drawImage(toCanvas(rows), 0, 0);
+  g.drawImage(legImg[legKey], 4, 20);
+  g.drawImage(legImg[legKey], 9, 20);
+  return c;
+}
+function sepia(src) {
+  const c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
+  const g = c.getContext('2d'); g.drawImage(src, 0, 0);
+  const d = g.getImageData(0, 0, c.width, c.height), a = d.data;
+  const ramp = [[36, 16, 8], [60, 31, 12], [107, 58, 18], [168, 104, 31], [227, 184, 106]];
+  for (let i = 0; i < a.length; i += 4) {
+    if (!a[i + 3]) continue;
+    const l = (0.3 * a[i] + 0.59 * a[i + 1] + 0.11 * a[i + 2]) / 255;
+    const k = l < 0.1 ? 0 : l < 0.22 ? 1 : l < 0.4 ? 2 : l < 0.8 ? 3 : 4;
+    a[i] = ramp[k][0]; a[i + 1] = ramp[k][1]; a[i + 2] = ramp[k][2];
+  }
+  g.putImageData(d, 0, 0);
+  return c;
+}
+function silhouette(src, color) {
+  const c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
+  const g = c.getContext('2d'); g.drawImage(src, 0, 0);
+  g.globalCompositeOperation = 'source-in';
+  g.fillStyle = color; g.fillRect(0, 0, c.width, c.height);
+  return c;
+}
+const lasRaw = makeFig([...LAS_HEAD, ...LAS_TORSO], 'lasFront');
+const tfbRaw = makeFig([...TFB_HEAD, ...SPR.down.slice(10)], 'front');
+const figs = {
+  lasSep: sepia(lasRaw), tfbSep: sepia(tfbRaw),
+  lasOut: silhouette(lasRaw, '#7a4a1a'),
+  lasDark: silhouette(lasRaw, '#2a1408'), tfbDark: silhouette(tfbRaw, '#2a1408'),
+  lasMid: silhouette(lasRaw, '#8a4f14'), tfbMid: silhouette(tfbRaw, '#8a4f14')
+};
+
+function drawFig(img, cx, feet, s, outline) {
+  const w = img.width * s, h = img.height * s;
+  const x = Math.round(cx - w / 2), y = Math.round(feet - h);
+  if (outline) for (const [dx, dy] of [[-3, 0], [3, 0], [0, -3], [0, 3]]) ctx.drawImage(outline, x + dx, y + dy, w, h);
+  ctx.drawImage(img, x, y, w, h);
+}
+function pline(x0, y0, x1, y1, sz, color) {
+  ctx.fillStyle = color;
+  const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) / sz;
+  for (let i = 0; i <= n; i++) {
+    const t = n ? i / n : 0;
+    ctx.fillRect(Math.round((x0 + (x1 - x0) * t) / sz) * sz, Math.round((y0 + (y1 - y0) * t) / sz) * sz, sz, sz);
+  }
+}
+
+// Слайд 1: две фракции
+function slideTwo() {
+  ctx.fillStyle = '#c08228'; ctx.fillRect(0, 0, 520, 280);
+  drawFig(figs.lasSep, 150, 292, 8, figs.lasOut);
+  drawFig(figs.tfbSep, 370, 292, 8);
+}
+// --- настоящие силуэты в боевых стойках (слайды 2 и 3) ---
+const maskArms = r => '....' + r.slice(4, 14) + '....';
+const lasBody = toCanvas([...LAS_HEAD, ...LAS_TORSO.map(maskArms)]);
+const tfbBody = toCanvas([...TFB_HEAD, ...SPR.down.slice(10).map(maskArms)]);
+const INK = '#241008';
+const DARK = '#2a1408';
+const silCache = {};
+function bodySil(fac, color) {
+  const k = fac + color;
+  return silCache[k] || (silCache[k] = silhouette(fac === 'las' ? lasBody : tfbBody, color));
+}
+// variant: 'aim' — прицеливание, 'raise' — оружие вверх, 'flag' — знамя вверх
+function drawPose(fac, cx, feet, s, dir, variant, color) {
+  ctx.save();
+  ctx.translate(Math.round(cx), Math.round(feet - 29 * s));
+  ctx.scale(dir, 1);
+  ctx.translate(-9 * s, 0);
+  ctx.fillStyle = color;
+  const B = (x, y, w, h) => ctx.fillRect(Math.round(x * s), Math.round(y * s), Math.ceil(w * s), Math.ceil(h * s));
+  ctx.drawImage(bodySil(fac, color), 0, 0, 18 * s, 20 * s);
+  // выпад: передняя нога вперёд, задняя назад
+  B(4, 19, 10, 3);
+  B(9, 20, 5, 2); B(11, 22, 5, 2); B(13, 24, 5, 3); B(13, 27, 6, 2);
+  B(4, 20, 5, 2); B(3, 22, 5, 2); B(1, 24, 5, 3); B(0, 27, 6, 2);
+  if (variant === 'aim') {
+    B(2, 11, 3, 3); B(1, 14, 3, 3); B(3, 16, 4, 2);
+    B(14, 11, 4, 3); B(17, 12, 4, 3); B(20, 13, 3, 2);
+    for (let i = 0; i < 24; i++) B(5 + i, 18 - Math.round(i * 10 / 23), 1, 2);
+    B(13, 16, 2, 3);
+  } else {
+    B(2, 11, 3, 3); B(1, 14, 3, 3); B(2, 17, 3, 2);
+    B(14, 10, 3, 3); B(16, 7, 3, 4); B(17, 3, 3, 5);
+    if (variant === 'flag') {
+      B(18.3, -3, 0.9, 20);
+      B(19.2, -3, 8, 4); B(19.2, 1, 6, 3); B(27.2, -2, 1.5, 2);
+    } else {
+      B(18, -3, 1, 8);
+    }
+  }
+  ctx.restore();
+}
+
+// Слайд 2: война (чёрные силуэты)
+function slideWar() {
+  const mid = '#8a4f14';
+  ctx.fillStyle = '#c4861f'; ctx.fillRect(0, 0, 520, 280);
+  [[28, 262, 'raise'], [60, 262, 'aim'], [92, 262, 'raise'], [12, 278, 'aim'], [44, 278, 'raise'], [76, 278, 'aim']]
+    .forEach(([x, f, v]) => drawPose('las', x, f, 3, 1, v, mid));
+  [[440, 262, 'aim'], [470, 262, 'raise'], [500, 262, 'aim'], [455, 278, 'raise'], [485, 278, 'aim'], [512, 278, 'raise']]
+    .forEach(([x, f, v]) => drawPose('tfb', x, f, 3, -1, v, mid));
+  drawPose('las', 170, 290, 9, 1, 'flag', DARK);
+  drawPose('tfb', 395, 290, 6, -1, 'aim', DARK);
+}
+
+// мелкий пиксельный шрифт для вывески
+const PIXF = {
+  S: ['.####', '#....', '.###.', '....#', '####.'],
+  P: ['####.', '#...#', '####.', '#....', '#....'],
+  U: ['#...#', '#...#', '#...#', '#...#', '.###.'],
+  N: ['#...#', '##..#', '#.#.#', '#..##', '#...#'],
+  K: ['#..#.', '#.#..', '##...', '#.#..', '#..#.']
+};
+function pixText(str, x, y, px, color) {
+  ctx.fillStyle = color;
+  let cx = x;
+  for (const ch of str) {
+    PIXF[ch].forEach((row, ry) => {
+      for (let rx = 0; rx < 5; rx++) if (row[rx] === '#') ctx.fillRect(cx + rx * px, y + ry * px, px, px);
+    });
+    cx += 6 * px;
+  }
+}
+
+// Слайд 3: победа TFB, филиал Spunk (силуэты)
+function slideJail() {
+  ctx.fillStyle = '#b8741a'; ctx.fillRect(0, 0, 520, 280);
+  ctx.fillStyle = '#c4861f'; ctx.fillRect(0, 0, 520, 150);
+  ctx.fillStyle = '#d49a2c'; ctx.fillRect(0, 0, 520, 90);
+  for (let a = 0; a < 28; a += 2) {
+    const ang = a / 28 * Math.PI * 2;
+    pline(260, 95, 260 + Math.cos(ang) * 420, 95 + Math.sin(ang) * 420, 4, '#dfa538');
+  }
+  ctx.fillStyle = '#f0c758';
+  for (let y = -44; y < 44; y += 4) {
+    const hw = Math.round(Math.sqrt(44 * 44 - y * y) / 4) * 4;
+    ctx.fillRect(260 - hw, 95 + y, hw * 2, 4);
+  }
+  ctx.fillStyle = '#7a4510'; ctx.fillRect(0, 236, 520, 44);
+  ctx.fillRect(0, 228, 130, 8); ctx.fillRect(390, 228, 130, 8); ctx.fillRect(40, 220, 60, 8); ctx.fillRect(430, 220, 50, 8);
+  ctx.fillStyle = '#8f5516'; ctx.fillRect(0, 236, 520, 4);
+  ctx.fillStyle = '#4a2810'; ctx.fillRect(190, 112, 140, 124);
+  ctx.fillStyle = '#2e1608'; ctx.fillRect(184, 106, 152, 8); ctx.fillRect(205, 80, 110, 26);
+  pixText('SPUNK', 217, 87, 3, '#d9a35a');
+  ctx.fillStyle = DARK; ctx.fillRect(322, 38, 4, 68);
+  ctx.fillRect(326, 40, 40, 24);
+  // освещённые окна с решётками, за ними силуэты пленных LaS
+  [204, 250, 296].forEach(wx => {
+    ctx.fillStyle = '#e0a838'; ctx.fillRect(wx, 132, 30, 44);
+    ctx.save();
+    ctx.beginPath(); ctx.rect(wx, 132, 30, 44); ctx.clip();
+    drawFig(figs.lasDark, wx + 15, 225, 3);
+    ctx.restore();
+    ctx.fillStyle = '#2e1608';
+    for (let i = 0; i < 4; i++) ctx.fillRect(wx + 3 + i * 8, 132, 3, 44);
+    ctx.fillRect(wx, 150, 30, 3);
+    ctx.fillRect(wx - 3, 129, 36, 3); ctx.fillRect(wx - 3, 176, 36, 4);
+  });
+  ctx.fillStyle = '#2e1608'; ctx.fillRect(244, 192, 32, 44);
+  pline(244, 204, 276, 224, 4, '#8a4f14'); pline(276, 204, 244, 224, 4, '#8a4f14');
+  ctx.fillStyle = '#d9a35a'; ctx.fillRect(256, 214, 8, 8);
+  pline(200, 184, 210, 224, 4, '#2e1608'); pline(318, 184, 308, 218, 4, '#2e1608');
+  [[30, 246, 1, 'raise'], [62, 246, 1, 'aim'], [462, 246, -1, 'aim'], [494, 246, -1, 'raise']]
+    .forEach(([x, f, d, v]) => drawPose('tfb', x, f, 3, d, v, '#5a300d'));
+  drawPose('tfb', 120, 264, 6, 1, 'aim', DARK);
+  drawPose('tfb', 400, 264, 6, -1, 'raise', DARK);
+}
+
+// ---------- ПРОДОЛЖЕНИЕ: Spunk два года спустя ----------
+// ---- герой из отдельных частей: тело, руки, ноги (для анимации) ----
+function buildRig(rows, lk, rk) {
+  const body = rows.map((r, i) => i < 10 ? r : '....' + r.slice(4, 14) + '....');
+  const armsL = rows.slice(10).map(r => r.slice(1, 4));
+  const armsR = rows.slice(10).map(r => r.slice(14, 17));
+  return { body: sepia(toCanvas(body)), armL: sepia(toCanvas(armsL)), armR: sepia(toCanvas(armsR)),
+           legL: sepia(legImg[lk]), legR: sepia(legImg[rk]) };
+}
+const rigUp = buildRig(SPR.up, 'backL', 'back');
+const rigDown = buildRig(SPR.down, 'front', 'front');
+
+// P: { legL, legR, armL, armR: {ang, dy}, body: {dx, dy}, sy (наклон), rot (поворот всего тела) }
+function drawRig(rig, cx, feet, s, P) {
+  P = P || {};
+  const L = P.legL || {}, Rr = P.legR || {}, A = P.armL || {}, Ar = P.armR || {}, Bd = P.body || {};
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  ctx.translate(Math.round(cx), Math.round(feet - 15 * s));
+  ctx.rotate(P.rot || 0);
+  ctx.translate(-9 * s, -14 * s);
+  const part = (img, x, y, px, py, ang, dx, dy) => {
+    ctx.save();
+    ctx.translate((px + (dx || 0)) * s, (py + (dy || 0)) * s);
+    ctx.rotate(ang || 0);
+    ctx.drawImage(img, (x - px) * s, (y - py) * s, img.width * s, img.height * s);
+    ctx.restore();
+  };
+  part(rig.legL, 4, 20, 6.5, 20, L.ang, 0, L.dy);
+  part(rig.legR, 9, 20, 11.5, 20, Rr.ang, 0, Rr.dy);
+  ctx.save();
+  ctx.translate(9 * s, 20 * s); ctx.scale(1, P.sy || 1); ctx.translate(-9 * s, -20 * s);
+  part(rig.body, 0, 0, 9, 20, 0, Bd.dx, Bd.dy);
+  part(rig.armL, 1, 10, 2.5, 10.5, A.ang, Bd.dx, (Bd.dy || 0) + (A.dy || 0));
+  part(rig.armR, 14, 10, 15.5, 10.5, Ar.ang, Bd.dx, (Bd.dy || 0) + (Ar.dy || 0));
+  ctx.restore();
+  ctx.restore();
+}
+function walkPose(ph) {
+  const a = Math.sin(ph);
+  return {
+    legL: { dy: -Math.max(0, a) * 2 }, legR: { dy: -Math.max(0, -a) * 2 },
+    body: { dx: a * 0.4, dy: -Math.abs(a) * 0.9 },
+    armL: { dy: a * 1.3, ang: a * 0.12 }, armR: { dy: -a * 1.3, ang: a * 0.12 }
+  };
+}
+function idlePose(c) { return { body: { dx: 0, dy: Math.sin(c * 2) * 0.25 } }; }
+function drawHero(rig, cx, feet, s, walking, extra) {
+  const c = intro.clock;
+  ctx.fillStyle = 'rgba(20,8,2,0.35)';
+  ctx.fillRect(Math.round(cx - 7 * s), Math.round(feet - s), 14 * s, s);
+  const P = walking ? walkPose(c * 10) : idlePose(c);
+  if (extra) extra(P);
+  drawRig(rig, cx, feet, s, P);
+}
+
+let sd = 7;
+const rnd = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
+const tufts = Array.from({ length: 70 }, () => ({ x: Math.round(rnd() * 128) * 4, y: 240 + Math.round(rnd() * 9) * 4, h: 8 + Math.round(rnd() * 2) * 4 }));
+const OL = ['#33330f', '#4f4f1c', '#6b6a2a'];
+function vine(x, y, len) {
+  for (let i = 0; i < len; i += 4) {
+    const ox = Math.round(Math.sin(i / 9 + x) * 2) * 2;
+    ctx.fillStyle = (i / 4) % 2 ? OL[0] : OL[1];
+    ctx.fillRect(x + ox, y + i, 4, 4);
+    if ((i / 4) % 3 === 1) { ctx.fillStyle = OL[2]; ctx.fillRect(x + ox + 4, y + i, 6, 4); ctx.fillRect(x + ox - 6, y + i + 4, 6, 4); }
+  }
+}
+function bush(x, y, w, h) {
+  for (let r = 0; r < h; r += 4) {
+    const ww = Math.round(w * (0.55 + 0.45 * Math.sin((r + 4) / h * Math.PI)) / 4) * 4;
+    ctx.fillStyle = OL[(r / 4) % 3];
+    ctx.fillRect(x - ww / 2, y + r, ww, 4);
+  }
+}
+
+function spunkExterior() {
+  ctx.fillStyle = '#a8761c'; ctx.fillRect(0, 0, 520, 280);
+  ctx.fillStyle = '#b8822a'; ctx.fillRect(0, 60, 520, 100);
+  ctx.fillStyle = '#c99436'; ctx.fillRect(0, 130, 520, 60);
+  ctx.fillStyle = '#b8822a';
+  [[40, 30, 90], [300, 20, 120], [420, 55, 70]].forEach(([x, y, w]) => { ctx.fillRect(x, y, w, 8); ctx.fillRect(x + 10, y - 8, w - 30, 8); });
+  ctx.fillStyle = '#e0b85a'; ctx.fillRect(436, 40, 24, 24);
+  ctx.fillStyle = '#6b3f12'; ctx.fillRect(0, 236, 520, 44);
+  ctx.fillStyle = '#7a4a16'; ctx.fillRect(0, 236, 520, 4);
+  for (let y = 240; y < 280; y += 4) { const hw = 10 + (y - 240) * 1.1; ctx.fillStyle = '#a0681f'; ctx.fillRect(Math.round(260 - hw), y, Math.round(hw * 2), 4); }
+  // здание
+  ctx.fillStyle = '#4a2810'; ctx.fillRect(190, 112, 140, 124);
+  ctx.fillStyle = '#2e1608'; ctx.fillRect(184, 106, 152, 8); ctx.fillRect(205, 80, 110, 26);
+  pixText('SPUNK', 217, 87, 3, '#8f6a2a');
+  ctx.fillStyle = '#1a0b05'; ctx.fillRect(255, 80, 8, 26);          // выбитая буква
+  [204, 250, 296].forEach(wx => {
+    ctx.fillStyle = '#0f0603'; ctx.fillRect(wx, 132, 30, 44);
+    ctx.fillStyle = '#6b3a12'; ctx.fillRect(wx + 4, 136, 4, 4); ctx.fillRect(wx + 20, 160, 4, 4);
+    ctx.fillStyle = '#5a3a14';
+    for (let i = 0; i < 4; i += 2) ctx.fillRect(wx + 3 + i * 8, 132, 3, 44);
+    ctx.fillRect(wx - 3, 129, 36, 3); ctx.fillRect(wx - 3, 176, 36, 4);
+  });
+  ctx.fillStyle = '#0a0503'; ctx.fillRect(244, 192, 32, 44);          // проём двери
+  ctx.fillStyle = '#3a1e0c'; ctx.fillRect(234, 194, 10, 42);          // сорванная створка
+  pline(200, 184, 210, 224, 4, '#2e1608'); pline(318, 184, 308, 218, 4, '#2e1608');
+  // растения
+  [196, 212, 240, 272, 296, 318, 330].forEach((x, i) => vine(x, 106, [44, 76, 28, 60, 36, 84, 52][i]));
+  vine(194, 150, 60); vine(322, 140, 70);
+  bush(176, 222, 56, 28); bush(344, 222, 60, 28); bush(100, 232, 70, 24); bush(430, 232, 76, 24);
+  tufts.forEach(t => {
+    ctx.fillStyle = OL[1]; ctx.fillRect(t.x, t.y - t.h, 4, t.h);
+    ctx.fillStyle = OL[2]; ctx.fillRect(t.x + 4, t.y - t.h + 4, 4, t.h - 4);
+    ctx.fillStyle = OL[0]; ctx.fillRect(t.x - 4, t.y - t.h + 8, 4, t.h - 8);
+  });
+}
+
+// Слайд 4: Spunk спустя два года, вокруг никого
+function slideSpunk() { spunkExterior(); }
+
+// Слайд 5: боец подходит к зданию
+function slideApproach() {
+  spunkExterior();
+  const t = Math.min(1, intro.clock / 7);
+  const s = t < 0.35 ? 4 : t < 0.7 ? 3 : 2;
+  drawHero(rigUp, 260, 278 - t * 36, s, t < 1);
+}
+
+// Слайд 6: тёмный коридор
+function slideHall() {
+  const c = intro.clock, t = Math.min(1, c / 7);
+  ctx.fillStyle = '#120804'; ctx.fillRect(0, 0, 520, 280);
+  const N = 14;
+  for (let i = 0; i < N; i++) {
+    const f = 1 - i / N, w = Math.round(520 * f / 4) * 4, h = Math.round(280 * f / 4) * 4;
+    ctx.fillStyle = i % 2 ? '#3a1e0c' : '#2e1608';
+    ctx.fillRect(260 - w / 2, 125 - Math.round(h * 0.45 / 4) * 4, w, h);
+  }
+  for (let y = 152; y < 280; y += 4) {
+    const hw = 22 + (y - 152) * 2.3;
+    ctx.fillStyle = Math.floor(y / 16) % 2 ? '#4a2810' : '#553014';
+    ctx.fillRect(Math.round(260 - hw), y, Math.round(hw * 2), 4);
+  }
+  // двери по бокам
+  ctx.fillStyle = '#1a0b05'; ctx.fillRect(40, 70, 36, 120); ctx.fillRect(444, 70, 36, 120);
+  ctx.fillRect(150, 96, 20, 56); ctx.fillRect(350, 96, 20, 56);
+  ctx.fillStyle = '#5a3a14'; ctx.fillRect(36, 66, 44, 4); ctx.fillRect(440, 66, 44, 4);
+  // мигающие лампы
+  [[240, 18, 40], [246, 56, 28], [252, 82, 16]].forEach(([x, y, w], i) => {
+    const on = Math.sin(c * 9 + i * 2.3) > -0.4 && Math.sin(c * 2.1 + i) > -0.8;
+    ctx.fillStyle = on ? '#e0b85a' : '#3a1e0c'; ctx.fillRect(x, y, w, 6);
+  });
+  // лифт в конце коридора
+  ctx.fillStyle = '#7a5020'; ctx.fillRect(244, 104, 32, 46);
+  ctx.fillStyle = INK; ctx.fillRect(259, 104, 2, 46);
+  ctx.fillStyle = '#e0b85a'; ctx.fillRect(257, 98, 6, 4);
+  const s = t < 0.25 ? 6 : t < 0.5 ? 5 : t < 0.75 ? 4 : 3;
+  drawHero(rigUp, 260, 276 - t * 106, s, t < 1);
+}
+
+// Слайд 7: лифтовая шахта
+function slideShaft() {
+  const c = intro.clock, t = Math.min(1, c / 5);
+  ctx.fillStyle = '#3a1e0c'; ctx.fillRect(0, 0, 520, 280);
+  ctx.fillStyle = '#7a5020'; ctx.fillRect(170, 40, 180, 200);
+  ctx.fillStyle = '#050201'; ctx.fillRect(194, 54, 132, 186);
+  ctx.fillStyle = '#9a7030'; ctx.fillRect(194, 54, 24, 186); ctx.fillRect(302, 54, 24, 186);
+  ctx.fillStyle = '#7a5020';
+  for (let y = 70; y < 230; y += 24) { ctx.fillRect(194, y, 24, 4); ctx.fillRect(302, y, 24, 4); }
+  ctx.fillStyle = '#2e1608'; ctx.fillRect(236, 54, 3, 186); ctx.fillRect(260, 54, 3, 186); ctx.fillRect(284, 54, 3, 186);
+  ctx.fillStyle = '#5a3412'; ctx.fillRect(0, 240, 520, 40);
+  for (let x = 170; x < 350; x += 16) { ctx.fillStyle = (x / 16) % 2 ? '#c4861f' : INK; ctx.fillRect(x, 240, 16, 8); }
+  pline(210, 256, 244, 272, 4, '#2e1608'); pline(300, 252, 278, 274, 4, '#2e1608');
+  if (t > 0.8) { pline(244, 272, 262, 250, 4, '#2e1608'); pline(278, 274, 262, 250, 4, '#2e1608'); }
+  const on = Math.sin(c * 8) > -0.5;
+  ctx.fillStyle = on ? '#e0b85a' : '#3a1e0c'; ctx.fillRect(240, 16, 40, 8);
+  // идёт к краю, затем осторожно наклоняется и заглядывает в шахту
+  const walk = Math.min(1, c / 3), lean = Math.min(1, Math.max(0, (c - 3) / 2));
+  if (lean > 0.5) {
+    ctx.fillStyle = '#2e1608';
+    for (let k = 0; k < 6; k++) ctx.fillRect(228 + k * 12, 250 + ((c * 45 + k * 11) % 28), 2, 2);
+  }
+  drawHero(rigUp, 260, 278 - walk * 16, 5, c < 3, P => {
+    if (lean > 0) {
+      P.sy = 1 - 0.1 * lean;
+      P.armL = { ang: 0.6 * lean + Math.sin(c * 6) * 0.05, dy: 0 };
+      P.armR = { ang: -0.6 * lean - Math.sin(c * 6 + 1) * 0.05, dy: 0 };
+      P.legR = { dy: -1 * lean, ang: 0 };
+      P.rot = Math.sin(c * 5) * 0.05 * lean;
+      P.body = { dx: Math.sin(c * 45) * 0.25 * lean, dy: 0.5 * lean };
+    }
+  });
+}
+
+// Слайд 8: падение
+function slideFall() {
+  const c = intro.clock;
+  ctx.fillStyle = '#0a0503'; ctx.fillRect(0, 0, 520, 280);
+  ctx.fillStyle = '#2e1608'; ctx.fillRect(60, 0, 24, 280); ctx.fillRect(436, 0, 24, 280);
+  ctx.fillStyle = '#3a1e0c'; ctx.fillRect(150, 0, 4, 280); ctx.fillRect(366, 0, 4, 280);
+  const off = (c * 260) % 80;
+  ctx.fillStyle = '#5a3412';
+  for (let y = -80; y < 320; y += 80) {
+    ctx.fillRect(60, Math.round((y - off) / 4) * 4, 24, 8);
+    ctx.fillRect(436, Math.round((y + 40 - off) / 4) * 4, 24, 8);
+  }
+  // падение: руки машут, ноги дёргаются, тело кувыркается
+  drawRig(rigDown, 260 + Math.round(Math.sin(c * 3) * 8), 195, 4, {
+    rot: Math.sin(c * 2.2) * 0.35 + c * 0.1,
+    armL: { ang: 2.4 + Math.sin(c * 14) * 0.5, dy: 0 },
+    armR: { ang: -(2.4 + Math.sin(c * 14 + 1.5) * 0.5), dy: 0 },
+    legL: { ang: Math.sin(c * 12) * 0.5, dy: 0 },
+    legR: { ang: -Math.sin(c * 12 + 1) * 0.5, dy: 0 }
+  });
+  const a = Math.min(1, c / 6);
+  ctx.fillStyle = 'rgba(0,0,0,' + a + ')'; ctx.fillRect(0, 0, 520, 280);
+}
+
+const SLIDES = [
+  { lines: ['Давным-давно жили две фракции:', 'LaS и TFB.'], draw: slideTwo },
+  { lines: ['Но однажды между ними', 'разгорелась война...'], draw: slideWar },
+  { lines: ['После продолжительной битвы TFB', 'одержало победу и заточило LaS', 'в заброшенном филиале Spunk.'], draw: slideJail },
+  { lines: ['Spunk. Два года спустя.', 'Ходят легенды, что все, кто пошёл', 'туда, уже не вернулись...'], draw: slideSpunk },
+  { lines: ['Ни души вокруг. Лишь ветер и трава.', 'Но один боец TFB всё же', 'решился подойти к зданию.'], draw: slideApproach },
+  { lines: ['Дверь давно сорвана с петель.', 'Внутри темно и пахнет ржавчиной.', 'Он осторожно идёт по коридору...'], draw: slideHall },
+  { lines: ['В конце коридора — лифтовая шахта.', 'Двери разошлись, а за ними пустота.', 'Он подходит ближе...'], draw: slideShaft },
+  { lines: ['Пол под ногами треснул.', 'Он падает в темноту...'], draw: slideFall }
+];
+const intro = { i: 0, t: 0, fade: 1, started: false, clock: 0 };
+
+let actx = null;
+function unlockAudio() {
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    if (actx.state === 'suspended') actx.resume();
+  } catch (e) {}
+}
+// ---------- Музыка (синтезируется в браузере, без файлов) ----------
+const TRACKS = {
+  intro: { bpm: 76, lead: 'square', leadVol: 0.05, bars: [
+    { bass: 45, arp: [57, 60, 64], mel: [76, null, null, 72, null, null, 74, 76] },
+    { bass: 41, arp: [53, 57, 60], mel: [77, null, null, 72, null, null, 69, null] },
+    { bass: 48, arp: [55, 60, 64], mel: [76, null, 74, null, 72, null, 67, null] },
+    { bass: 43, arp: [55, 59, 62], mel: [74, null, null, 71, null, null, null, null] }
+  ] },
+  game: { bpm: 100, lead: 'triangle', leadVol: 0.12, bars: [
+    { bass: 48, arp: [60, 64, 67], mel: [79, null, 76, null, 72, null, null, null] },
+    { bass: 43, arp: [59, 62, 67], mel: [74, null, null, 79, null, 76, null, null] },
+    { bass: 45, arp: [60, 64, 69], mel: [72, null, 76, null, 74, null, 72, null] },
+    { bass: 41, arp: [60, 65, 69], mel: [77, null, null, null, 72, null, null, null] }
+  ] }
+};
+const ARP = [0, 1, 2, 1, 0, 1, 2, 1];
+const music = { cur: null, step: 0, next: 0, timer: null, master: null, muted: false };
+
+function noteHz(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+function playNote(m, t, dur, type, vol) {
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.value = noteHz(m);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(vol, t + 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(music.master);
+  o.start(t); o.stop(t + dur + 0.05);
+}
+function schedule() {
+  if (!actx || !music.cur) return;
+  const tr = TRACKS[music.cur], eighth = 30 / tr.bpm;
+  while (music.next < actx.currentTime + 1.5) {
+    const b = tr.bars[Math.floor(music.step / 8) % tr.bars.length], s = music.step % 8;
+    if (s === 0) playNote(b.bass, music.next, eighth * 7.5, 'triangle', 0.30);
+    playNote(b.arp[ARP[s]], music.next, eighth * 1.6, 'triangle', 0.16);
+    if (b.mel[s]) playNote(b.mel[s], music.next, eighth * 2.5, tr.lead, tr.leadVol);
+    music.step++; music.next += eighth;
+  }
+}
+function stopMusic(fade) {
+  if (music.timer) { clearInterval(music.timer); music.timer = null; }
+  if (music.master && actx) {
+    const m = music.master;
+    m.gain.setTargetAtTime(0, actx.currentTime, fade || 0.3);
+    setTimeout(() => { try { m.disconnect(); } catch (e) {} }, 2500);
+  }
+  music.master = null; music.cur = null;
+}
+function startMusic(name) {
+  if (!actx) return;
+  stopMusic(0.4);
+  music.master = actx.createGain();
+  music.master.gain.value = music.muted ? 0 : 0.5;
+  music.master.connect(actx.destination);
+  music.cur = name; music.step = 0; music.next = actx.currentTime + 0.1;
+  music.timer = setInterval(schedule, 250);
+  schedule();
+}
+addEventListener('keydown', e => {
+  if (e.code !== 'KeyM' || e.repeat) return;
+  music.muted = !music.muted;
+  if (music.master) music.master.gain.setTargetAtTime(music.muted ? 0 : 0.5, actx.currentTime, 0.05);
+});
+
+function startGame() {
+  unlockAudio(); stopMusic(0.25); sfx('crash');
+  mode = 'game'; gameFade = 1; resetGame();
+  for (const k in keys) keys[k] = false;
+}
+function advance() {
+  unlockAudio();
+  if (mode !== 'intro') return;
+  if (!intro.started) { intro.started = true; intro.t = 0; intro.fade = 1; startMusic('intro'); return; }
+  const sl = SLIDES[intro.i];
+  const total = sl.lines.join('').length;
+  if (intro.t < total) { intro.t = total; return; }
+  if (intro.i < SLIDES.length - 1) { intro.i++; intro.t = 0; intro.fade = 1; intro.clock = 0; if (intro.i === SLIDES.length - 1) { stopMusic(0.4); sfx('fall'); } }
+  else startGame();
+}
+addEventListener('keydown', e => {
+  if (mode !== 'intro') return;
+  if (['KeyZ', 'Enter', 'Space'].includes(e.code)) { e.preventDefault(); if (!e.repeat) advance(); }
+  else if (['Escape', 'KeyX'].includes(e.code)) { e.preventDefault(); unlockAudio(); startGame(); }
+});
+canvas.addEventListener('pointerdown', () => advance());
+
+function drawIntro(dt) {
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 640, 480);
+  if (!intro.started) {
+    ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+    ctx.font = 'bold 24px "Courier New", monospace';
+    ctx.fillText('Нажми Z / Enter или тапни', 320, 225);
+    ctx.fillStyle = '#777'; ctx.font = '14px "Courier New", monospace';
+    ctx.fillText('игра со звуком  ·  M — музыка вкл/выкл', 320, 262);
+    ctx.textAlign = 'left';
+    return;
+  }
+  intro.clock += dt;
+  const sl = SLIDES[intro.i];
+  ctx.save();
+  ctx.beginPath(); ctx.rect(60, 30, 520, 280); ctx.clip();
+  ctx.translate(60, 30); sl.draw();
+  ctx.restore();
+
+  const total = sl.lines.join('').length;
+  intro.t = Math.min(total, intro.t + dt * 26);
+
+  let n = Math.floor(intro.t);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 24px "Courier New", monospace';
+  ctx.textBaseline = 'top';
+  sl.lines.forEach((ln, k) => {
+    ctx.fillText(ln.slice(0, Math.max(0, n)), 60, 340 + k * 38);
+    n -= ln.length;
+  });
+  ctx.fillStyle = '#777';
+  ctx.font = '13px "Courier New", monospace';
+  ctx.fillText('Z / Enter / Пробел / тап — дальше   ·   Esc — пропустить   ·   M — музыка', 60, 450);
+
+  intro.fade = Math.max(0, intro.fade - dt * 2.2);
+  if (intro.fade > 0) { ctx.fillStyle = 'rgba(0,0,0,' + intro.fade + ')'; ctx.fillRect(0, 0, 640, 480); }
+}
+
+// ===================== ЛОКАЦИЯ 1: заброшенный подвал Spunk =====================
+PIXF['К'] = PIXF.K;
+PIXF['П'] = ['#####', '#...#', '#...#', '#...#', '#...#'];
+
+TRACKS.ruins = { bpm: 62, lead: 'triangle', leadVol: 0.07, bars: [
+  { bass: 38, arp: [50, 53, 57], mel: [69, null, null, null, null, null, 65, null] },
+  { bass: 46, arp: [58, 62, 65], mel: [70, null, null, null, 62, null, null, null] },
+  { bass: 43, arp: [55, 58, 62], mel: [67, null, null, null, null, null, 62, null] },
+  { bass: 45, arp: [57, 61, 64], mel: [64, null, 61, null, 57, null, null, null] }
+] };
+
+const WORLD_W = 5960, WORLD_H = 480;
+const WALK = [[30, 190, 598, 455], [560, 246, 1350, 396]];
+const BLOCK = [[195, 170, 392, 266], [45, 268, 162, 312], [482, 328, 520, 347], [532, 358, 568, 375],
+               [400, 370, 442, 386], [1062, 352, 1168, 384], [640, 362, 684, 380]];
+const BOXC = [['#6b4d2a', '#4d3620', '#8a6a3c'], ['#5f4425', '#43301c', '#7d6035'], ['#76562f', '#553c22', '#957444']];
+
+function box(g, x, y, w, h, k) {
+  const c = BOXC[k % 3];
+  g.fillStyle = c[0]; g.fillRect(x, y, w, h);
+  g.fillStyle = c[2]; g.fillRect(x, y, w, 5);
+  g.fillStyle = c[1]; g.fillRect(x, y + h - 8, w, 8); g.fillRect(x + w - 5, y, 5, h);
+  g.fillStyle = '#a08a50'; g.fillRect(x + Math.round(w / 2) - 3, y, 6, h);
+  g.fillStyle = '#8f8a6a'; g.fillRect(x + 8, y + 12, Math.round(w / 4), 4);
+  g.fillStyle = '#1a120a';
+  g.fillRect(x, y, w, 2); g.fillRect(x, y + h - 2, w, 2); g.fillRect(x, y, 2, h); g.fillRect(x + w - 2, y, 2, h);
+}
+function barrel(g, x, y) {
+  g.fillStyle = '#5a3a28'; g.fillRect(x - 14, y - 36, 28, 36);
+  g.fillStyle = '#3a2a1f'; g.fillRect(x - 14, y - 28, 28, 3); g.fillRect(x - 14, y - 10, 28, 3);
+  g.fillStyle = '#7a5238'; g.fillRect(x - 14, y - 36, 28, 4); g.fillRect(x - 10, y - 40, 20, 4);
+  g.fillStyle = '#2a1a12'; g.fillRect(x - 8, y - 38, 16, 2);
+  g.fillStyle = '#6b3a1f'; g.fillRect(x - 6, y - 24, 4, 14); g.fillRect(x + 4, y - 18, 3, 8);
+}
+function crack(g, x, y, n, sx, sy, depth) {
+  let cx = x, cy = y;
+  g.fillStyle = '#08070c';
+  for (let i = 0; i < n; i++) {
+    g.fillRect(cx, cy, 3, 3);
+    const r = rnd();
+    if (r < 0.55) cx += 3 * sx; else if (r < 0.9) cy += 3 * sy; else { cx += 3 * sx; cy += 3 * sy; }
+    if (!depth && i > 4 && i % 6 === 0) crack(g, cx, cy, Math.floor(n / 3), -sx, sy, 1);
+  }
+}
+function tiles(g, x0, y0, x1, y1) {
+  for (let ty = y0; ty < y1; ty += 40) for (let tx = x0; tx < x1; tx += 40) {
+    g.fillStyle = ((tx - x0) / 40 + (ty - y0) / 40) % 2 ? '#23212b' : '#1d1b24';
+    g.fillRect(tx, ty, 40, 40);
+    g.fillStyle = '#14131a'; g.fillRect(tx, ty, 40, 2); g.fillRect(tx, ty, 2, 40);
+  }
+}
+function wallPanel(g, x0, y0, x1, y1) {
+  const w = x1 - x0, h = y1 - y0;
+  g.fillStyle = '#2d2b38'; g.fillRect(x0, y0, w, h);
+  g.fillStyle = '#26242f';
+  for (let x = x0 + 50; x < x1; x += 100) g.fillRect(x, y0, 3, h - 14);
+  g.fillStyle = '#1a1922'; g.fillRect(x0, y0, w, 18);
+  g.fillStyle = '#3a384a'; g.fillRect(x0, y1 - 44, w, 6);
+  g.fillStyle = '#1b1a22'; g.fillRect(x0, y1 - 14, w, 14);
+  for (let i = 0; i < w / 45; i++) {
+    g.fillStyle = rnd() < 0.5 ? '#383648' : '#242230';
+    g.fillRect(x0 + Math.floor(rnd() * w / 3) * 3, y0 + 24 + Math.floor(rnd() * (h - 80) / 3) * 3, 12 + Math.floor(rnd() * 5) * 6, 6 + Math.floor(rnd() * 3) * 6);
+  }
+  for (let i = 0; i < w / 90; i++) {
+    const x = x0 + Math.floor(rnd() * w / 3) * 3, len = 20 + Math.floor(rnd() * 10) * 6;
+    g.fillStyle = 'rgba(92,52,34,0.55)'; g.fillRect(x, y0 + 18, 4, len);
+    g.fillStyle = 'rgba(92,52,34,0.3)'; g.fillRect(x + 4, y0 + 18, 3, len - 12);
+  }
+}
+function pipe(g, x0, x1, y) {
+  g.fillStyle = '#4a3a2a'; g.fillRect(x0, y, x1 - x0, 12);
+  g.fillStyle = '#6a523a'; g.fillRect(x0, y, x1 - x0, 3);
+  g.fillStyle = '#2e2218';
+  for (let x = x0 + 40; x < x1; x += 120) g.fillRect(x, y - 3, 8, 18);
+}
+function door(g, x, welded) {
+  g.fillStyle = '#3c3a4a'; g.fillRect(x - 6, 104, 82, 128);
+  g.fillStyle = '#26242f'; g.fillRect(x, 110, 70, 122);
+  g.fillStyle = '#1c1b24'; g.fillRect(x + 8, 120, 54, 40); g.fillRect(x + 8, 170, 54, 50);
+  g.fillStyle = '#7a7886'; g.fillRect(x + 58, 172, 6, 12);
+  g.fillStyle = 'rgba(92,52,34,0.6)'; g.fillRect(x + 12, 110, 5, 60); g.fillRect(x + 40, 150, 4, 50);
+  if (welded) {
+    g.fillStyle = '#5a3a28'; g.fillRect(x, 150, 70, 7); g.fillRect(x, 196, 70, 7);
+    g.fillStyle = '#8a5a3a'; for (let i = 6; i < 70; i += 16) { g.fillRect(x + i, 152, 3, 3); g.fillRect(x + i, 198, 3, 3); }
+  }
+}
+
+const bg = document.createElement('canvas'); bg.width = WORLD_W; bg.height = WORLD_H;
+(function buildWorld() {
+  const g = bg.getContext('2d');
+  g.fillStyle = '#0b0a10'; g.fillRect(0, 0, WORLD_W, WORLD_H);
+  tiles(g, 0, 140, 600, 480);
+  tiles(g, 600, 232, 1640, 400);
+  tiles(g, 1640, 140, 2440, 480);
+  wallPanel(g, 0, 0, 600, 140);
+  wallPanel(g, 600, 0, 1640, 232);
+  wallPanel(g, 1640, 0, 2440, 140);
+  g.fillStyle = '#17161d'; g.fillRect(0, 140, 30, 340); g.fillRect(600, 400, 1040, 80); g.fillRect(2410, 140, 30, 340);
+  g.fillStyle = '#2d2b38'; g.fillRect(600, 400, 1040, 8);
+  g.fillStyle = '#0f0e14'; g.fillRect(0, 466, 600, 14);
+  g.fillStyle = '#0b0a10'; g.fillRect(600, 0, 4, 232); g.fillRect(598, 232, 4, 168);
+  // трубы, двери, лампы
+  pipe(g, 604, 1230, 58); pipe(g, 20, 220, 50); pipe(g, 360, 596, 50);
+  door(g, 760, true); door(g, 1000, false);
+  [150, 480, 850, 1170, 1500].forEach(x => { g.fillStyle = '#4a3a2a'; g.fillRect(x - 14, 20, 28, 22); g.fillStyle = '#3a1414'; g.fillRect(x - 9, 24, 18, 14); g.fillStyle = '#2a1a10'; g.fillRect(x - 14, 40, 28, 4); });
+  [700, 900, 1100, 1300].forEach(x => { g.fillStyle = '#4a4858'; g.fillRect(x - 20, 6, 40, 10); g.fillStyle = '#2a2833'; g.fillRect(x - 14, 8, 28, 6); });
+  // шахта лифта в стене зала
+  g.fillStyle = '#4a4858'; g.fillRect(222, 12, 136, 132);
+  g.fillStyle = '#09080d'; g.fillRect(230, 20, 120, 124);
+  g.fillStyle = '#6a6878'; g.fillRect(230, 28, 18, 70); g.fillRect(234, 98, 14, 26);
+  g.fillRect(248, 40, 10, 18); g.fillRect(256, 56, 10, 18); g.fillRect(264, 72, 10, 18);
+  g.fillStyle = '#55535f'; g.fillRect(318, 20, 26, 40); g.fillRect(326, 60, 18, 50); g.fillRect(314, 96, 26, 26);
+  g.fillStyle = '#7a7886'; g.fillRect(250, 12, 60, 12);
+  g.fillStyle = '#1a1920'; g.fillRect(270, 20, 2, 50); g.fillRect(296, 20, 2, 36); g.fillRect(286, 60, 2, 30);
+  for (let i = 0; i < 16; i++) { g.fillStyle = i % 2 ? '#3a384a' : '#4a4858'; g.fillRect(214 + Math.floor(rnd() * 50) * 3, 142 + Math.floor(rnd() * 7) * 3, 6 + Math.floor(rnd() * 3) * 3, 6); }
+  // задняя часть кучи коробок
+  [[262, 168, 60, 40, 1], [232, 200, 62, 40, 2], [296, 200, 66, 40, 0]].forEach(b => box(g, b[0], b[1], b[2], b[3], b[4]));
+  // стеклянное окно будки КПП и табличка
+  g.fillStyle = '#3c3a4a'; g.fillRect(1262, 84, 128, 100);
+  g.fillStyle = '#0a141c'; g.fillRect(1270, 92, 112, 84);
+  g.fillStyle = '#9aa8b4';
+  [[1286, 96, 3, 30], [1286, 126, 18, 3], [1340, 92, 3, 40], [1322, 132, 20, 3], [1356, 100, 3, 24], [1300, 150, 3, 24]].forEach(r => g.fillRect(r[0], r[1], r[2], r[3]));
+  g.fillStyle = '#4a3a2a'; g.fillRect(1290, 40, 66, 34);
+  pixText('КПП', 1296, 48, 3, '#d9d0a8');
+  // дальняя часть: стальная створка и тёмный коридор за ней
+  g.fillStyle = '#17161d'; g.fillRect(1436, 100, 20, 300);
+  // трещины на полу и стенах, мусор, пыль
+  [[100, 250, 26, 1, 1], [470, 240, 22, -1, 1], [330, 330, 28, 1, 1], [160, 400, 24, 1, -1], [540, 420, 20, -1, -1],
+   [700, 300, 22, 1, 1], [880, 350, 26, 1, -1], [1180, 330, 24, 1, 1], [1290, 360, 22, -1, 1], [60, 60, 18, 1, 1],
+   [440, 70, 16, 1, 1], [880, 120, 16, 1, 1], [1140, 100, 18, -1, 1]].forEach(c => crack(g, c[0], c[1], c[2], c[3], c[4]));
+  for (let i = 0; i < 90; i++) {
+    const inA = rnd() < 0.5, x = Math.floor(rnd() * (inA ? 560 : 800) / 3) * 3 + (inA ? 30 : 620), y = Math.floor((inA ? 220 + rnd() * 235 : 240 + rnd() * 150) / 3) * 3;
+    g.fillStyle = ['#3c3a48', '#4a4858', '#5a5868', '#2e2c38'][Math.floor(rnd() * 4)];
+    g.fillRect(x, y, 3 + Math.floor(rnd() * 4) * 3, 3 + Math.floor(rnd() * 2) * 3);
+  }
+  g.fillStyle = 'rgba(120,115,135,0.07)';
+  for (let i = 0; i < 26; i++) g.fillRect(Math.floor(rnd() * 1500), 150 + Math.floor(rnd() * 320), 60 + Math.floor(rnd() * 90), 12 + Math.floor(rnd() * 22));
+  g.fillStyle = 'rgba(40,60,80,0.55)';                                   // лужа
+  g.fillRect(900, 336, 84, 6); g.fillRect(912, 330, 60, 6); g.fillRect(912, 342, 60, 6);
+  g.fillStyle = '#1a1920'; for (let i = 0; i < 60; i++) g.fillRect(1180 + i * 2, 372 + Math.round(Math.sin(i / 7) * 6), 3, 3); // кабель
+  g.fillStyle = '#4a4858';                                               // упавшая потолочная панель
+  g.fillRect(860, 292, 70, 8); g.fillRect(872, 300, 70, 8); g.fillRect(884, 308, 60, 8);
+  g.fillStyle = '#6a6878'; g.fillRect(860, 292, 70, 2);
+})();
+
+// предметы, сортируются по глубине вместе с героем
+let shakeX = 0;
+const OBJECTS = [
+  { y: 262, draw: g => { [[200, 232, 64, 30, 0], [262, 230, 58, 32, 1], [322, 232, 64, 30, 2]].forEach(b => box(g, b[0] + shakeX, b[1], b[2], b[3], b[4])); box(g, 392, 246, 38, 18, 1); g.fillStyle = '#8a8070'; g.fillRect(398, 240, 10, 6); g.fillRect(414, 242, 8, 4); } },
+  { y: 312, draw: g => {
+      g.fillStyle = '#4a4858'; g.fillRect(50, 260, 6, 52); g.fillRect(150, 270, 6, 42);
+      g.fillStyle = '#5a5868'; g.fillRect(50, 270, 106, 5); g.fillRect(50, 290, 106, 5); g.fillRect(50, 308, 106, 5);
+      box(g, 62, 250, 28, 20, 1); box(g, 112, 272, 30, 18, 2);
+      g.fillStyle = '#3a384a'; g.fillRect(100, 296, 40, 4); g.fillRect(118, 300, 30, 4); } },
+  { y: 345, draw: g => barrel(g, 500, 345) },
+  { y: 372, draw: g => barrel(g, 548, 372) },
+  { y: 386, draw: g => { box(g, 402, 364, 38, 22, 0); } },
+  { y: 380, draw: g => { box(g, 642, 352, 40, 28, 2); } },
+  { y: 380, draw: g => {
+      g.fillStyle = '#3c3a48'; g.fillRect(1065, 360, 100, 20);
+      g.fillStyle = '#46445a'; g.fillRect(1075, 342, 80, 18);
+      g.fillStyle = '#3c3a48'; g.fillRect(1090, 326, 50, 16);
+      g.fillStyle = '#55536a'; g.fillRect(1100, 314, 26, 12);
+      g.fillStyle = '#6b3a1f'; g.fillRect(1128, 296, 3, 30); g.fillRect(1086, 310, 3, 24); g.fillRect(1148, 330, 3, 14); } },
+  { y: 262, draw: g => {
+      g.fillStyle = '#3c3a4a'; g.fillRect(1252, 214, 146, 18);
+      g.fillStyle = '#55536a'; g.fillRect(1252, 214, 146, 4);
+      g.fillStyle = '#1a1920'; g.fillRect(1290, 196, 30, 18);
+      g.fillStyle = '#6a6878'; g.fillRect(1294, 200, 22, 8);
+      g.fillStyle = '#9aa8b4'; g.fillRect(1300, 202, 8, 2);
+      g.fillStyle = '#8a8070'; g.fillRect(1340, 208, 16, 6); g.fillRect(1362, 210, 10, 4); } },
+  { y: 372, draw: g => {                                                   // заклинивший турникет
+      g.fillStyle = '#4a4858'; g.fillRect(1372, 324, 10, 48);
+      g.fillStyle = '#6a6878'; g.fillRect(1372, 324, 10, 4);
+      g.fillStyle = '#5a5868';
+      if (gateOpen < 0.5) { g.fillRect(1346, 336, 62, 5); g.fillRect(1356, 346, 5, 26); g.fillRect(1394, 346, 5, 26); }
+      else { g.fillRect(1348, 298, 5, 40); g.fillRect(1402, 298, 5, 40); g.fillRect(1374, 292, 5, 32); }
+      g.fillStyle = '#6b3a1f'; g.fillRect(1376, 340, 4, 20); } }
+];
+
+// пылинки
+const motes = Array.from({ length: 80 }, (_, i) => i < 45
+  ? { x: 180 + rnd() * 220, y: 40 + rnd() * 230, vx: (rnd() - 0.5) * 6, vy: 3 + rnd() * 8, a: 0.25 + rnd() * 0.4 }
+  : { x: rnd() * WORLD_W, y: 150 + rnd() * 290, vx: (rnd() - 0.5) * 5, vy: (rnd() - 0.5) * 3, a: 0.15 + rnd() * 0.25 });
+
+// осмотр предметов
+// ---- аварийный рубильник, ржавая сирена и ворота КПП ----
+let leverDone = false, gateOpen = 0, alarm = null;
+const BEACONS = [150, 480, 850, 1170, 1500];
+
+OBJECTS.push({ y: 140, draw: g => {                      // спрятанный рубильник в стене зала
+  g.fillStyle = '#4a4858'; g.fillRect(64, 74, 52, 52);
+  g.fillStyle = '#1a1920'; g.fillRect(70, 80, 40, 40);
+  g.fillStyle = '#6b3a1f'; g.fillRect(64, 74, 52, 4); g.fillRect(112, 90, 4, 30);
+  g.fillStyle = '#8a8070';
+  if (!leverDone) { g.fillRect(88, 84, 5, 22); g.fillStyle = '#a02a2a'; g.fillRect(84, 80, 13, 8); }
+  else { g.fillRect(88, 96, 5, 22); g.fillStyle = '#a02a2a'; g.fillRect(84, 114, 13, 8); }
+  if (!leverDone && Math.sin(worldClock * 3) > 0.6) { g.fillStyle = '#a03030'; g.fillRect(104, 78, 4, 4); }
+  g.fillStyle = '#14131a'; g.fillRect(70, 40, 3, 50); g.fillRect(86, 44, 3, 36); g.fillRect(102, 38, 3, 60); g.fillRect(58, 56, 3, 44);
+} });
+OBJECTS.push({ y: 400, draw: g => {                      // стальная створка ворот КПП
+  const h = Math.round(300 * (1 - gateOpen) / 4) * 4;
+  if (h <= 0) return;
+  g.fillStyle = '#2f2d3a'; g.fillRect(1436, 100, 20, h);
+  for (let y = 100; y < 100 + h; y += 24) { g.fillStyle = ((y - 100) / 24) % 2 ? '#6a5a2a' : '#1a1920'; g.fillRect(1436, y, 20, Math.min(12, 100 + h - y)); }
+  g.fillStyle = '#6b3a1f'; g.fillRect(1438, 100 + Math.max(0, h - 30), 4, Math.min(30, h));
+  if (gateOpen > 0 && gateOpen < 1) {
+    g.fillStyle = 'rgba(160,150,170,0.6)';
+    for (let k = 0; k < 7; k++) g.fillRect(1440 + (k * 13) % 44, 100 + h + ((worldClock * 60 + k * 9) % 34), 3, 3);
+  }
+} });
+
+function distCurve(k) {
+  const n = 256, c = new Float32Array(n);
+  for (let i = 0; i < n; i++) { const x = i * 2 / n - 1; c[i] = (3 + k) * x * 20 * (Math.PI / 180) / (Math.PI + k * Math.abs(x)); }
+  return c;
+}
+// ржавая, заедающая сирена: раскручивается, воет, захлёбывается и затихает
+function playSiren() {
+  if (!actx || music.muted) return;
+  try {
+    const t0 = actx.currentTime, DUR = 9.2;
+    const master = actx.createGain();
+    master.gain.setValueAtTime(0, t0);
+    master.gain.linearRampToValueAtTime(0.13, t0 + 0.8);
+    for (let t = t0 + 2; t < t0 + DUR - 2.2; t += 0.35 + Math.random() * 0.5) {
+      master.gain.setValueAtTime(0.13, t);
+      master.gain.linearRampToValueAtTime(0.03, t + 0.03);
+      master.gain.linearRampToValueAtTime(0.13, t + 0.09);
+    }
+    master.gain.setValueAtTime(0.13, t0 + DUR - 1.8);
+    master.gain.linearRampToValueAtTime(0, t0 + DUR);
+    const shaper = actx.createWaveShaper(); shaper.curve = distCurve(80);
+    const bp = actx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1100; bp.Q.value = 0.7;
+    shaper.connect(bp); bp.connect(master); master.connect(actx.destination);
+    const mix = actx.createGain(); mix.gain.value = 0.5; mix.connect(shaper);
+    const lfo = actx.createOscillator(), lfoG = actx.createGain();
+    lfo.frequency.value = 6.5; lfoG.gain.value = 40; lfo.connect(lfoG);
+    [['sawtooth', 1], ['square', 1.012]].forEach(([type, ratio]) => {
+      const o = actx.createOscillator(); o.type = type;
+      const f = o.frequency;
+      f.setValueAtTime(60 * ratio, t0);
+      f.exponentialRampToValueAtTime(420 * ratio, t0 + 1.8);
+      let t = t0 + 1.8;
+      for (let i = 0; i < 2; i++) { f.exponentialRampToValueAtTime(620 * ratio, t + 1.1); f.exponentialRampToValueAtTime(360 * ratio, t + 2.2); t += 2.2; }
+      f.exponentialRampToValueAtTime(45 * ratio, t0 + DUR);
+      lfoG.connect(o.detune);
+      o.connect(mix); o.start(t0); o.stop(t0 + DUR + 0.1);
+    });
+    lfo.start(t0); lfo.stop(t0 + DUR + 0.1);
+    // лязг металла
+    const nb = actx.createBuffer(1, Math.floor(actx.sampleRate * 0.2), actx.sampleRate);
+    const d = nb.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length);
+    [0.2, 2.8, 4.1, 5.6, 7.2].forEach(dt => {
+      const s = actx.createBufferSource(); s.buffer = nb;
+      const g = actx.createGain(); g.gain.value = 0.12;
+      const hp = actx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 800;
+      s.connect(hp); hp.connect(g); g.connect(actx.destination); s.start(t0 + dt);
+    });
+    if (music.master) {
+      music.master.gain.setTargetAtTime(0.08, t0, 0.3);
+      music.master.gain.setTargetAtTime(0.5, t0 + DUR, 0.8);
+    }
+  } catch (e) {}
+}
+function startAlarm() { alarm = { t: 0 }; stopMusic(0.15); sfx('lever'); sfx('gate'); playSiren(); }
+function alarmLevel() {
+  if (!alarm) return 0;
+  const t = alarm.t;
+  return Math.min(1, t) * (1 - Math.min(1, Math.max(0, (t - 8) / 1.2)));
+}
+function drawAlarm(camX) {
+  if (!alarm) return;
+  const lv = alarmLevel(), t = alarm.t;
+  ctx.globalCompositeOperation = 'lighter';
+  BEACONS.forEach((x, i) => {
+    const p = 0.5 + 0.5 * Math.sin(t * 7 + i);
+    const gr = ctx.createRadialGradient(x - camX, 32, 3, x - camX, 32, 170);
+    gr.addColorStop(0, 'rgba(255,40,30,' + 0.55 * lv * p + ')'); gr.addColorStop(1, 'rgba(255,40,30,0)');
+    ctx.fillStyle = gr; ctx.fillRect(x - camX - 170, 0, 340, 300);
+    ctx.fillStyle = 'rgba(255,60,50,' + 0.9 * lv * p + ')'; ctx.fillRect(x - camX - 9, 24, 18, 12);
+  });
+  ctx.fillStyle = 'rgba(160,10,10,' + 0.1 * lv * (0.5 + 0.5 * Math.sin(t * 7)) + ')'; ctx.fillRect(0, 0, 640, 480);
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+const SPOTS = [
+  { x: 290, y: 275, r: 90, lines: ['Куча коробок. Именно они смягчили падение.', 'Сверху зияет шахта лифта. Обратно не подняться.'] },
+  { x: 100, y: 320, r: 80, lines: ['Стеллаж давно рухнул. Всё, что было на полках, превратилось в пыль.'] },
+  { x: 90, y: 200, r: 60,
+    lines: () => leverDone ? ['Рубильник опущен. Больше он ничего не делает.']
+      : ['За обрывками кабелей спрятан аварийный рубильник. Весь в ржавчине.', 'Ты с усилием тянешь рычаг вниз...'],
+    onDone: () => { if (!leverDone) { leverDone = true; startAlarm(); } } },
+  { x: 505, y: 360, r: 60, lines: ['Бочки. Давно пустые, внутри одна ржавчина.'] },
+  { x: 795, y: 262, r: 70, lines: ['Дверь заварена. Замок съела ржавчина.'] },
+  { x: 1035, y: 262, r: 70, lines: ['За дверью тихо. Но она не поддаётся.'] },
+  { x: 1115, y: 335, r: 75, lines: ['Обвал. Часть потолка рухнула здесь много лет назад.'] },
+  { x: 1320, y: 262, r: 85, lines: ['Будка охраны. Стекло разбито, всё покрыто пылью.', 'На столе мёртвый монитор. Никого нет уже давно.'] },
+  { x: 1345, y: 345, r: 60,
+    lines: () => gateOpen >= 1 ? ['Турникет больше не заклинивает. Проход свободен.']
+      : ['Турникет заклинило намертво.', 'За ним стальные ворота КПП.', 'Должен же быть способ их открыть...'] },
+  { x: 1772, y: 378, r: 75, lines: ['Ряд кресел. Обивка давно сгнила, пружины торчат наружу.'] },
+  { x: 2282, y: 388, r: 75, lines: ['Ещё один ряд кресел. Когда-то здесь ждали приёма...'] },
+  { x: 2760, y: 262, r: 70, lines: ['Дверь лаборатории. Табличка выцвела, ничего не разобрать.', 'Заперто.'] },
+  { x: 3050, y: 262, r: 70, lines: ['На стене знак биологической опасности.', 'Судя по пыли, сюда давно никто не заходил.'] },
+  { x: 2990, y: 345, r: 60, lines: ['Медицинская тележка. На ней разбитые пробирки и засохшие пятна.'] },
+  { x: 3380, y: 262, r: 70, lines: ['Дверь приоткрыта, но за ней завал из мебели и разбитого стекла.'] },
+  { x: 3590, y: 262, r: 75,
+    lines: () => cadetDefeated ? ['Люк открыт. За ним — тёмный проход.', 'Ты делаешь шаг вперёд...']
+      : fumoOn ? ['Ты показываешь фумо на герметичный люк.', { n: 'Фумо', t: 'Хм... замок насквозь промёрз и заржавел. Подожди, я сейчас!' }, 'Фумо слетает с плеча и дует на замок...']
+      : ['Герметичная дверь с маркировкой биоопасности. Заперта намертво.', 'Может быть, фумо сможет помочь?'],
+    onDone: () => { if (cadetDefeated) startTrans(); else if (fumoOn && !hatch && hatchOpen === 0) startHatch(); } },
+  { x: 3160, y: 345, r: 80, cond: () => fumoSpawned && !fumoOn,
+    lines: () => ['Ты аккуратно подхватываешь фумо и сажаешь себе на плечо.',
+      { n: 'Фумо', t: 'Эй! Ладно, ладно... только не урони.' }],
+    onDone: () => { fumoOn = true; sfx('item'); sfx('squeak'); } },
+  { x: 1790, y: 200, r: 65,
+    lines: () => haveCrowbar ? ['Бетон слишком толстый. Даже ломом такое не пробить.']
+      : ['Дверной проём залит бетоном до самого верха.', 'Кто-то очень не хотел, чтобы сюда заходили...'] },
+  { x: 2040, y: 322, r: 75,
+    lines: () => haveCrowbar ? ['Скелет техника. Ему лом уже ни к чему.']
+      : ['Скелет в каске и жилете со светоотражателями. Когда-то это был техник.', 'Он навалился на стойку и мёртвой хваткой вцепился в лом.', 'Ты осторожно разжимаешь костяные пальцы и забираешь лом.'],
+    onDone: () => { haveCrowbar = true; sfx('item'); } },
+  { x: 2270, y: 200, r: 65,
+    lines: () => boardsBroken ? ['За дверью непроглядная тьма.', 'Что там дальше — пока неизвестно...']
+      : haveCrowbar ? ['Ты поддеваешь доски ломом и налегаешь всем весом...', 'Доски с треском отлетают одна за другой!']
+      : ['Дверь заколочена досками.', 'Голыми руками их не оторвать.'],
+    onDone: () => { if (haveCrowbar && !boardsBroken) { boardsBroken = true; breakT = 0; stopMusic(0.1); sfx('boards'); } } }
+];
+// ---- холл с ресепшеном ----
+let haveCrowbar = false, boardsBroken = false, breakT = 0, boardsMsg = false, hallSeen = false;
+const DESK = { cx: 2040, top: 215, rx: 150, ry: 60, face: 26 };
+function deskY(x) { const u = (x - DESK.cx) / DESK.rx; return DESK.top + DESK.ry * Math.sqrt(Math.max(0, 1 - u * u)); }
+function neonLevel() { return Math.max(0, Math.sin(worldClock * 23) * Math.sin(worldClock * 7.3) + 0.35); }
+function segOn(i) {
+  if (i % 7 === 3 || i % 11 === 6) return false;
+  return Math.sin(worldClock * (4 + i % 5) + i * 1.7) > -0.25 + (i % 3) * 0.2;
+}
+const PLANKS = [
+  { x: 2250, y: 50, w: 94, h: 10, c: '#5a4026' }, { x: 2254, y: 72, w: 90, h: 10, c: '#4a3420' },
+  { x: 2247, y: 94, w: 96, h: 10, c: '#5a4026' }, { x: 2258, y: 116, w: 84, h: 10, c: '#4a3420' }
+];
+function concreteDoor(g, x) {
+  g.fillStyle = '#3c3a4a'; g.fillRect(x - 6, 26, 82, 114);
+  g.fillStyle = '#6a6a72'; g.fillRect(x, 32, 70, 108);
+  g.fillStyle = '#7a7a84';
+  [[4, 36, 26, 18], [36, 44, 28, 22], [8, 64, 30, 20], [42, 80, 24, 18], [6, 96, 28, 20], [40, 108, 26, 22]].forEach(r => g.fillRect(x + r[0], r[1], r[2], r[3]));
+  g.fillStyle = '#55555e'; g.fillRect(x, 58, 70, 3); g.fillRect(x, 90, 70, 3); g.fillRect(x + 34, 32, 3, 108);
+  g.fillStyle = '#6a6a72'; g.fillRect(x - 6, 132, 82, 8); g.fillRect(x - 12, 136, 94, 6);
+  g.fillStyle = '#7a7886'; g.fillRect(x + 56, 84, 10, 4);
+  crack(g, x + 10, 40, 10, 1, 1);
+}
+function chair(g, x, y, v) {
+  if (v === 3) {                                                  // опрокинутый стул
+    g.fillStyle = '#3a3a48'; g.fillRect(x - 20, y - 14, 10, 16);
+    g.fillStyle = '#4a4858'; g.fillRect(x - 12, y - 12, 26, 10);
+    g.fillStyle = '#2a2a36'; g.fillRect(x - 12, y - 4, 26, 3);
+    g.fillStyle = '#1a1920'; g.fillRect(x + 14, y - 14, 3, 14); g.fillRect(x + 20, y - 12, 3, 12);
+    g.fillStyle = '#6b3a1f'; g.fillRect(x - 4, y - 10, 6, 4);
+    return;
+  }
+  g.fillStyle = '#3a3a48'; g.fillRect(x - 14, y - 16, 28, 10);
+  g.fillStyle = '#2a2a36'; g.fillRect(x - 14, y - 6, 28, 3);
+  if (v !== 2) { g.fillStyle = '#4a4858'; g.fillRect(x - 12, y - 36, 24, v === 1 ? 12 : 20); }
+  else { g.fillStyle = '#4a4858'; g.fillRect(x - 12, y - 36, 8, 20); }
+  g.fillStyle = '#1a1920'; g.fillRect(x - 12, y - 3, 4, 6); g.fillRect(x + 8, y - 3, 4, 6);
+  g.fillStyle = '#6b3a1f'; g.fillRect(x - 8, y - 14, 6, 4);
+  if (v === 2) { g.fillStyle = '#14131a'; g.fillRect(x + 2, y - 15, 10, 6); }
+}
+
+(function buildHall() {
+  const g = bg.getContext('2d');
+  g.fillStyle = '#0b0a10'; g.fillRect(1636, 0, 4, 232); g.fillRect(1636, 400, 4, 80);
+  pipe(g, 1650, 1900, 30); pipe(g, 2180, 2430, 30);
+  concreteDoor(g, 1790);
+  g.fillStyle = '#3c3a4a'; g.fillRect(2264, 26, 82, 114);                       // рама правой двери
+  g.fillStyle = '#3a1a22'; g.fillRect(1990, 330, 100, 150);                     // потёртая ковровая дорожка
+  g.fillStyle = '#4a2430'; g.fillRect(2030, 330, 20, 150);
+  g.fillStyle = '#23212b'; g.fillRect(2000, 380, 30, 20); g.fillRect(2060, 430, 22, 16);
+  g.fillStyle = '#4a4858'; g.fillRect(1900, 70, 40, 28); g.fillStyle = '#14131a'; g.fillRect(1904, 74, 32, 20);   // мёртвые часы
+  g.fillStyle = '#8a8678'; g.fillRect(1918, 78, 2, 10); g.fillRect(1918, 86, 8, 2);
+  [[1700, 280, 24, 1, 1], [2300, 300, 26, -1, 1], [1900, 420, 22, 1, -1], [2200, 430, 20, -1, -1], [1760, 60, 16, 1, 1], [2120, 90, 16, -1, 1],
+   [1500, 300, 20, 1, 1], [1580, 340, 18, -1, 1]].forEach(c => crack(g, c[0], c[1], c[2], c[3], c[4]));
+  for (let i = 0; i < 70; i++) {
+    const x = 1456 + Math.floor(rnd() * 960 / 3) * 3, y = 160 + Math.floor(rnd() * 300 / 3) * 3;
+    if (x < 1640 && (y < 240 || y > 395)) continue;
+    g.fillStyle = ['#3c3a48', '#4a4858', '#5a5868', '#8a8678'][Math.floor(rnd() * 4)];
+    g.fillRect(x, y, 3 + Math.floor(rnd() * 4) * 3, 3 + Math.floor(rnd() * 2) * 3);
+  }
+  g.fillStyle = 'rgba(120,115,135,0.07)';
+  for (let i = 0; i < 16; i++) g.fillRect(1500 + Math.floor(rnd() * 900), 150 + Math.floor(rnd() * 320), 60 + Math.floor(rnd() * 90), 12 + Math.floor(rnd() * 22));
+})();
+
+// логотип «SPUNK INC.» — неоновая вывеска над ресепшеном
+function renderLogo(rgb) {
+  const c = document.createElement('canvas'); c.width = 120; c.height = 120;
+  const g = c.getContext('2d');
+  const cx = 60, cy = 60, TAU = Math.PI * 2;
+  g.strokeStyle = '#fff'; g.fillStyle = '#fff'; g.lineCap = 'round'; g.lineJoin = 'round';
+  // кольца и надпись по кругу
+  g.lineWidth = 2.6; g.beginPath(); g.arc(cx, cy, 44, 0, TAU); g.stroke();
+  g.lineWidth = 2; g.beginPath(); g.arc(cx, cy, 29, 0, TAU); g.stroke();
+  const txt = 'SPUNK INC. РОССИЙСКАЯ ЛАБОРАТОРИЯ ОБЩЕЙ ВИРУСОЛОГИИ';
+  g.font = 'bold 7px "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  const step = (TAU - 0.25) / txt.length;
+  [...txt].forEach((ch, i) => {
+    const a = Math.PI + 0.12 + i * step;
+    g.save(); g.translate(cx + 36.5 * Math.cos(a), cy + 36.5 * Math.sin(a)); g.rotate(a + Math.PI / 2);
+    g.fillText(ch, 0, 0); g.restore();
+  });
+  // жезл со змеями и крыльями
+  g.lineWidth = 2.4; g.beginPath(); g.moveTo(cx, cy - 19); g.lineTo(cx, cy + 22); g.stroke();
+  g.beginPath(); g.arc(cx, cy - 22, 3, 0, TAU); g.fill();
+  [0, Math.PI].forEach(ph => {
+    g.lineWidth = 2; g.beginPath();
+    for (let y = -14; y <= 21; y++) { const x = cx + Math.sin(y / 4.3 + ph) * 8; if (y === -14) g.moveTo(x, cy + y); else g.lineTo(x, cy + y); }
+    g.stroke();
+  });
+  [-1, 1].forEach(sd => {
+    g.lineWidth = 1.8;
+    for (let k = 0; k < 4; k++) {
+      g.beginPath(); g.moveTo(cx + sd * 2, cy - 17 + k * 1.5);
+      g.quadraticCurveTo(cx + sd * (12 + k * 3), cy - 27 + k * 2, cx + sd * (20 + k * 1.5), cy - 20 + k * 5); g.stroke();
+    }
+  });
+  // лавровый венок по бокам
+  [-1, 1].forEach(sd => {
+    g.lineWidth = 1.4; g.beginPath(); g.arc(cx, cy, 50, Math.PI / 2 - sd * 0.3, Math.PI / 2 - sd * 2.4, sd > 0); g.stroke();
+    for (let k = 0; k < 13; k++) {
+      const a = Math.PI / 2 + sd * (0.35 + k * 0.17);
+      g.save(); g.translate(cx + 52 * Math.cos(a), cy + 52 * Math.sin(a)); g.rotate(a + Math.PI / 2 + sd * 0.55);
+      g.beginPath(); g.ellipse(0, 0, 6, 2.6, 0, 0, TAU); g.fill(); g.restore();
+    }
+  });
+  // чёткие «пиксельные» края
+  const d = g.getImageData(0, 0, 120, 120), a = d.data;
+  for (let i = 0; i < a.length; i += 4) {
+    if (a[i + 3] > 90) { a[i] = rgb[0]; a[i + 1] = rgb[1]; a[i + 2] = rgb[2]; a[i + 3] = 255; } else a[i + 3] = 0;
+  }
+  g.putImageData(d, 0, 0);
+  return c;
+}
+const logoLit = renderLogo([126, 240, 255]), logoDead = renderLogo([52, 57, 74]);
+OBJECTS.push({ y: 140, draw: g => {
+  const t = worldClock, nl = neonLevel();
+  g.drawImage(logoDead, 1980, 10);
+  const piece = (sx, sw, alpha) => {
+    if (alpha <= 0.02) return;
+    g.globalAlpha = Math.min(1, alpha);
+    g.drawImage(logoLit, sx, 0, sw, 120, 1980 + sx, 10, sw, 120);
+    g.globalAlpha = 1;
+  };
+  piece(0, 30, Math.sin(t * 17) > 0.93 ? 0.9 : 0.05);                          // левый венок почти мёртв
+  piece(30, 60, (0.35 + 1.3 * nl) * (Math.sin(t * 31) > 0.95 ? 0.15 : 1));     // центр мерцает
+  piece(90, 30, Math.sin(t * 5) > -0.2 ? 0.9 : 0.12);                          // правый венок моргает
+  g.fillStyle = '#2d2b38';                                                     // разбитые участки трубок
+  [20, 200, 305].forEach(a => { const r = a * Math.PI / 180; g.fillRect(Math.round(2040 + 44 * Math.cos(r)) - 3, Math.round(70 + 44 * Math.sin(r)) - 3, 7, 7); });
+} });
+// дверь справа (заколочена досками) — состояние и доски
+OBJECTS.push({ y: 150, draw: g => {
+  g.fillStyle = boardsBroken ? '#05040a' : '#26242f'; g.fillRect(2270, 32, 70, 108);
+  if (boardsBroken) { g.fillStyle = '#0c0f18'; g.fillRect(2276, 40, 58, 92); }
+  PLANKS.forEach((p, i) => {
+    const prog = boardsBroken ? Math.min(1, Math.max(0, (breakT - i * 0.12) / 0.55)) : 0;
+    g.save();
+    g.translate(p.x + p.w / 2 + prog * (i % 2 ? 18 : -14), p.y + p.h / 2 + prog * prog * (126 - p.y - 6 * i));
+    g.rotate(prog * (i % 2 ? 1.15 : -1.0));
+    g.fillStyle = p.c; g.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+    g.fillStyle = '#2e2014'; g.fillRect(-p.w / 2, p.h / 2 - 3, p.w, 3);
+    if (!prog) { g.fillStyle = '#9a8a70'; g.fillRect(-p.w / 2 + 6, -2, 4, 4); g.fillRect(p.w / 2 - 10, -2, 4, 4); }
+    g.restore();
+  });
+} });
+// полукруглая стойка ресепшена: точный хитбокс по форме дуги
+function inDesk(x, y) {
+  if (Math.abs(x - DESK.cx) > DESK.rx + 4) return false;
+  const u = Math.max(-1, Math.min(1, (x - DESK.cx) / DESK.rx));
+  const yb = DESK.top + DESK.ry * Math.sqrt(1 - u * u);
+  if (y >= DESK.top - 6 && y <= yb + 24) return true;
+  return x >= 1996 && x <= 2084 && y >= 188 && y < DESK.top - 6;       // кресло техника за стойкой
+}
+function drawTechChair(g) {
+  g.fillStyle = '#2a2a34'; g.fillRect(2012, 158, 56, 52);
+  g.fillStyle = '#3a3a48'; g.fillRect(2018, 164, 44, 40);
+  g.fillStyle = '#4a4858'; g.fillRect(2012, 158, 56, 4);
+  g.fillStyle = '#2a2a34'; g.fillRect(2002, 192, 10, 26); g.fillRect(2068, 192, 10, 26);
+  g.fillStyle = '#4a4858'; g.fillRect(2002, 190, 10, 4); g.fillRect(2068, 190, 10, 4);
+  g.fillStyle = '#14131a'; g.fillRect(2036, 172, 10, 8);
+  g.fillStyle = '#6b3a1f'; g.fillRect(2022, 176, 6, 5); g.fillRect(2054, 190, 8, 6);
+}
+function drawDeskTop(g) {
+  for (let y = DESK.top; y < DESK.top + DESK.ry; y += 4) {
+    const u = (y - DESK.top) / DESK.ry, hw = Math.round(DESK.rx * Math.sqrt(Math.max(0, 1 - u * u)) / 4) * 4;
+    g.fillStyle = (y % 8) ? '#4a3a2a' : '#44342a'; g.fillRect(DESK.cx - hw, y, hw * 2, 4);
+  }
+  g.fillStyle = '#6a5a44'; g.fillRect(DESK.cx - DESK.rx, DESK.top, DESK.rx * 2, 3);
+  g.fillStyle = '#8a8678'; g.fillRect(1930, 236, 22, 14); g.fillRect(2150, 232, 18, 12);
+  g.fillStyle = '#6a6858'; g.fillRect(1934, 240, 14, 3);
+  // техник (худой): сидит в кресле за стойкой, грудью и руками лёг на стол
+  g.fillStyle = '#c8601c'; g.fillRect(2018, 200, 44, 38);                          // спина в жилете
+  g.fillStyle = '#a84c14'; g.fillRect(2018, 228, 44, 10);
+  g.fillStyle = '#cfd4d8'; g.fillRect(2026, 200, 5, 38); g.fillRect(2049, 200, 5, 38); g.fillRect(2018, 214, 44, 4);
+  g.fillStyle = '#14131a'; g.fillRect(2034, 220, 12, 9);                           // дыра в жилете
+  g.fillStyle = '#d8d4c4'; g.fillRect(2036, 222, 8, 2); g.fillRect(2036, 226, 8, 2);
+  g.fillRect(2012, 222, 7, 7); g.fillRect(2061, 222, 7, 7);                        // плечи
+  g.fillRect(2012, 228, 5, 24); g.fillRect(2014, 250, 5, 14);                      // левая рука
+  g.fillRect(2063, 228, 5, 24); g.fillRect(2061, 250, 5, 14);                      // правая рука
+  g.fillRect(2012, 262, 10, 6); g.fillRect(2058, 262, 10, 6);                      // кисти
+  g.fillStyle = '#c8a020'; g.fillRect(2026, 236, 28, 18);                          // каска (вид сверху)
+  g.fillStyle = '#a88418'; g.fillRect(2022, 250, 36, 5);
+  g.fillStyle = '#e8c850'; g.fillRect(2032, 238, 10, 4);
+  g.fillStyle = '#bdb8a6'; g.fillRect(2032, 255, 16, 5);                           // челюсть из-под каски
+  g.fillStyle = '#14131a'; g.fillRect(2035, 257, 3, 3); g.fillRect(2042, 257, 3, 3);
+  if (!haveCrowbar) {
+    g.fillStyle = '#7a7a84'; g.fillRect(2002, 264, 76, 6); g.fillRect(1996, 256, 8, 14); g.fillRect(2074, 258, 8, 12);
+    g.fillStyle = '#a03030'; g.fillRect(2002, 264, 10, 6);
+    g.fillStyle = '#d8d4c4'; g.fillRect(2016, 261, 4, 10); g.fillRect(2022, 261, 4, 10); g.fillRect(2054, 261, 4, 10); g.fillRect(2060, 261, 4, 10);
+  }
+}
+function drawDeskFront(g, x0, x1) {
+  for (let x = x0; x < x1; x += 6) {
+    const yb = Math.round(deskY(x + 3)), i = Math.round((x - DESK.cx + DESK.rx) / 6);
+    g.fillStyle = '#2a2024'; g.fillRect(x, yb - 4, 6, DESK.face);
+    g.fillStyle = '#3a2c32'; g.fillRect(x, yb - 4, 6, 4);
+    if (i % 8 === 0) { g.fillStyle = '#1a1216'; g.fillRect(x, yb - 4, 2, DESK.face); }
+    g.fillStyle = segOn(i) ? (Math.floor(i / 6) % 2 ? '#ff60d0' : '#60f0ff') : '#2a3038';
+    g.fillRect(x, yb + 6, 6, 4);
+  }
+}
+OBJECTS.push({ y: 214, draw: drawTechChair });
+OBJECTS.push({ y: 240, draw: drawDeskTop });
+for (let k = 0; k < 5; k++) {
+  const x0 = DESK.cx - DESK.rx + k * 60, x1 = x0 + 60;
+  let yy = 0; for (let x = x0; x <= x1; x += 6) yy = Math.max(yy, deskY(x));
+  OBJECTS.push({ y: Math.round(yy) + 22, draw: g => drawDeskFront(g, x0, x1) });
+}
+[[1705, 352, 0], [1750, 352, 1], [1795, 352, 0], [1840, 352, 2], [2215, 362, 1], [2260, 362, 0], [2305, 362, 2], [2350, 362, 0], [1905, 412, 3], [2130, 402, 3]]
+  .forEach(c => OBJECTS.push({ y: c[1], draw: g => chair(g, c[0], c[1], c[2]) }));
+OBJECTS.push({ y: 262, draw: g => {                                              // засохшее растение
+  g.fillStyle = '#4a3a2a'; g.fillRect(2370, 240, 24, 22); g.fillStyle = '#3a2c20'; g.fillRect(2370, 240, 24, 4);
+  g.fillStyle = '#5a4a2a'; [[2380, 210, 3, 30], [2374, 220, 3, 20], [2388, 216, 3, 24], [2368, 214, 8, 3], [2388, 210, 8, 3]].forEach(r => g.fillRect(r[0], r[1], r[2], r[3]));
+} });
+
+// ---- лабораторный коридор, фумо ----
+const LAMPS2 = [2700, 2900, 3100, 3300, 3500];
+let tele = null, lightEvent = null, blackout = 0, lightsDone = false, fumoSpawned = false, fumoMet = false, fumoOn = false;
+WALK.push([2540, 246, 3600, 396]);
+BLOCK.push([2965, 360, 3015, 377]);
+function lamp2On(i) { return blackout < 0.5 && Math.sin(worldClock * (2 + i * 0.7) + i * 3) > -0.7; }
+function startTeleport() { tele = { t: 0, done: false }; sfx('teleport'); }
+
+const FPAL = { H: '#8fe3ec', B: '#2b5fd0', b: '#1d46a8', S: '#f8d9c6', e: '#17245e', E: '#2d58e0', W: '#f6f8fc', m: '#c05a6a', R: '#d63030', D: '#2f6fe0', T: '#8fe3ec', I: '#b8f0f8' };
+const FUMO = [
+  '.BBBBB........BBBBB.', '.BBBBBB......BBBBBB.', '.bBBBBBHHHHHHBBBBBb.', '..bBBBHHHHHHHHBBBb..',
+  '...bbHHHHHHHHHHbb...', '...HHHHHHHHHHHHHH...', '..HHHHHHHHHHHHHHHH..', '..HHHHHHHHHHHHHHHH..',
+  '..HHSSSSSSSSSSSSHH..', '..HHSeeeSSSSeeeSHH..', '..HHSEWESSSSEWESHH..', '..HHSEEESSSSEEESHH..',
+  '..HHSSSSSmmSSSSSHH..', 'II.HHHSSSSSSSSHHH.II', 'III.HHHRRRRRRHHH.III', 'II.WWDRRRRRRRRDWW.II',
+  '..WWWDDDDRRDDDDWWW..', '..SWWDDDDDDDDDDWWS..', '...SDDDDDDDDDDDDS...', '..WWDDDDDDDDDDDDWW..',
+  '.WWWWWWWWWWWWWWWWWW.', '..TTTTTT....TTTTTT..', '..TTTTTT....TTTTTT..'
+];
+const fumoImg = (() => {
+  const c = document.createElement('canvas'); c.width = 20; c.height = FUMO.length;
+  const g = c.getContext('2d');
+  FUMO.forEach((row, y) => { for (let x = 0; x < 20; x++) { const col = FPAL[row[x]]; if (col) { g.fillStyle = col; g.fillRect(x, y, 1, 1); } } });
+  return c;
+})();
+function drawFumoAt(g, cx, feet, s) {
+  g.imageSmoothingEnabled = false;
+  g.drawImage(fumoImg, Math.round(cx - 10 * s), Math.round(feet - FUMO.length * s), 20 * s, FUMO.length * s);
+}
+function drawFumoCompanion() {
+  const d = player.dir;
+  const bob = player.moving ? Math.abs(Math.sin(player.phase)) * 2 : Math.sin(worldClock * 2) * 0.6;
+  const ox = d === 'down' ? 26 : d === 'up' ? -26 : d === 'right' ? -6 : 6;
+  drawFumoAt(ctx, player.x + ox, player.y - 46 - bob, 2);
+}
+
+function hazardSign(g, x, y) {
+  for (let r = 0; r < 12; r++) { g.fillStyle = '#c8a020'; g.fillRect(x - 1 - r, y + r * 2, 2 + r * 2, 2); }
+  g.fillStyle = '#14131a'; g.fillRect(x - 1, y + 10, 3, 8); g.fillRect(x - 1, y + 20, 3, 3);
+}
+function labDoor(g, x) {
+  g.fillStyle = '#4a565e'; g.fillRect(x - 6, 104, 82, 128);
+  g.fillStyle = '#1e262c'; g.fillRect(x, 110, 70, 122);
+  g.fillStyle = '#0a1014'; g.fillRect(x + 14, 124, 42, 30);
+  g.fillStyle = '#3a5a68'; g.fillRect(x + 14, 124, 42, 3); g.fillRect(x + 30, 124, 3, 30); g.fillRect(x + 40, 140, 12, 3);
+  g.fillStyle = '#c8a020'; g.fillRect(x + 24, 168, 22, 10);
+  g.fillStyle = '#14131a'; g.fillRect(x + 28, 171, 4, 4); g.fillRect(x + 36, 171, 4, 4);
+  g.fillStyle = '#8a9aa4'; g.fillRect(x + 58, 176, 6, 12);
+}
+(function buildLab() {
+  const g = bg.getContext('2d');
+  const X0 = 2480, X1 = 3700;
+  for (let ty = 232; ty < 400; ty += 40) for (let tx = X0; tx < X1; tx += 40) {
+    g.fillStyle = ((tx - X0) / 40 + (ty - 232) / 40) % 2 ? '#2a3036' : '#252b30'; g.fillRect(tx, ty, 40, 40);
+    g.fillStyle = '#171c20'; g.fillRect(tx, ty, 40, 2); g.fillRect(tx, ty, 2, 40);
+  }
+  g.fillStyle = '#2a3238'; g.fillRect(X0, 0, X1 - X0, 232);
+  g.fillStyle = '#38424a'; g.fillRect(X0, 120, X1 - X0, 100);
+  g.fillStyle = '#1e262c';
+  for (let x = X0; x < X1; x += 32) g.fillRect(x, 120, 2, 100);
+  for (let y = 120; y < 220; y += 32) g.fillRect(X0, y, X1 - X0, 2);
+  g.fillStyle = '#4a565e'; g.fillRect(X0, 114, X1 - X0, 8);
+  g.fillStyle = '#1a2024'; g.fillRect(X0, 218, X1 - X0, 14);
+  g.fillStyle = '#161b1f'; g.fillRect(X0, 0, X1 - X0, 18);
+  g.fillStyle = '#14181c'; g.fillRect(X0, 400, X1 - X0, 80);
+  g.fillStyle = '#2a3238'; g.fillRect(X0, 400, X1 - X0, 8);
+  g.fillStyle = '#0b0a10'; g.fillRect(X0, 0, 4, 480); g.fillRect(3660, 0, 40, 480);
+  for (let x = X0 + 20; x < 3650; x += 32) { g.fillStyle = '#6a5a2a'; g.fillRect(x, 318, 20, 6); }
+  [2700, 2900, 3100, 3300, 3500].forEach(x => { g.fillStyle = '#4a565e'; g.fillRect(x - 40, 14, 80, 10); g.fillStyle = '#20282e'; g.fillRect(x - 34, 16, 68, 6); });
+  pipe(g, X0 + 8, 3650, 44);
+  labDoor(g, 2760); labDoor(g, 3380);
+  hazardSign(g, 3050, 140); hazardSign(g, 3250, 140);
+  // герметичная дверь в конце коридора
+  g.fillStyle = '#4a565e'; g.fillRect(3540, 96, 110, 136);
+  g.fillStyle = '#05080a'; g.fillRect(3548, 104, 94, 128);
+  g.fillStyle = '#0a1418'; g.fillRect(3556, 112, 78, 112);
+  [[2600, 300, 24, 1, 1], [2840, 350, 22, 1, -1], [3190, 290, 26, -1, 1], [3440, 340, 22, 1, 1], [2650, 60, 16, 1, 1], [3000, 80, 16, -1, 1], [3480, 70, 16, 1, 1]]
+    .forEach(c => crack(g, c[0], c[1], c[2], c[3], c[4]));
+  for (let i = 0; i < 70; i++) {
+    const x = X0 + 60 + Math.floor(rnd() * 1100 / 3) * 3, y = 240 + Math.floor(rnd() * 150 / 3) * 3;
+    g.fillStyle = ['#3a444c', '#4a565e', '#8a9aa4', '#1e262c'][Math.floor(rnd() * 4)];
+    g.fillRect(x, y, 3 + Math.floor(rnd() * 3) * 3, 3 + Math.floor(rnd() * 2) * 3);
+  }
+  g.fillStyle = 'rgba(184,236,244,0.28)';                                // иней на полу
+  for (let i = 0; i < 40; i++) g.fillRect(3090 + Math.floor(rnd() * 150 / 3) * 3, 300 + Math.floor(rnd() * 90 / 3) * 3, 6 + Math.floor(rnd() * 4) * 3, 3 + Math.floor(rnd() * 3) * 3);
+  g.fillStyle = 'rgba(184,236,244,0.7)';
+  for (let i = 0; i < 14; i++) g.fillRect(3100 + Math.floor(rnd() * 140 / 3) * 3, 306 + Math.floor(rnd() * 80 / 3) * 3, 3, 3);
+  g.fillStyle = 'rgba(160,170,180,0.07)';
+  for (let i = 0; i < 14; i++) g.fillRect(2500 + Math.floor(rnd() * 1100), 240 + Math.floor(rnd() * 150), 60 + Math.floor(rnd() * 90), 12 + Math.floor(rnd() * 22));
+})();
+OBJECTS.push({ y: 377, draw: g => {                                      // медицинская тележка
+  g.fillStyle = '#4a565e'; g.fillRect(2968, 340, 44, 6); g.fillRect(2968, 356, 44, 5);
+  g.fillStyle = '#6a7a84'; g.fillRect(2970, 346, 4, 30); g.fillRect(3006, 346, 4, 30);
+  g.fillStyle = '#1a2024'; g.fillRect(2966, 374, 8, 5); g.fillRect(3006, 374, 8, 5);
+  g.fillStyle = '#8ac8d8'; g.fillRect(2976, 332, 4, 8); g.fillRect(2986, 336, 8, 4); g.fillRect(3000, 330, 4, 10);
+  g.fillStyle = '#6b1f1f'; g.fillRect(2990, 340, 8, 3);
+} });
+OBJECTS.push({ y: 336, draw: g => {                                      // фумо на полу
+  if (!fumoSpawned || fumoOn) return;
+  g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(3136, 333, 48, 4);
+  drawFumoAt(g, 3160, 336 - Math.round(Math.sin(worldClock * 2) * 1), 3);
+} });
+
+// ---------- звуковые эффекты, новые темы и голос фумо ----------
+TRACKS.lab = { bpm: 54, lead: 'sine', leadVol: 0.06, bars: [
+  { bass: 40, arp: [52, 55, 59], mel: [71, null, null, null, null, null, null, null] },
+  { bass: 36, arp: [48, 52, 55], mel: [null, null, 67, null, null, null, null, null] },
+  { bass: 38, arp: [50, 53, 57], mel: [69, null, null, null, 64, null, null, null] },
+  { bass: 35, arp: [47, 51, 54], mel: [null, null, null, null, 66, null, null, null] }
+] };
+TRACKS.fumo = { bpm: 108, lead: 'triangle', leadVol: 0.12, bars: [
+  { bass: 48, arp: [60, 64, 67], mel: [84, null, 79, null, 76, null, 79, null] },
+  { bass: 43, arp: [59, 62, 67], mel: [83, null, 79, null, 74, null, 79, null] },
+  { bass: 45, arp: [60, 64, 69], mel: [81, null, 76, null, 72, null, 76, null] },
+  { bass: 41, arp: [60, 65, 69], mel: [77, null, 81, null, 84, null, null, null] }
+] };
+
+function sOK() { return actx && !music.muted; }
+let noiseBuf = null;
+function envG(g, t, a, d, v) {
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(v, t + a);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + a + d);
+}
+function tone(type, f0, f1, t, dur, vol) {
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t);
+  if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  envG(g, t, 0.005, dur, vol); o.connect(g); g.connect(actx.destination);
+  o.start(t); o.stop(t + dur + 0.05);
+}
+function getNoise() {
+  if (!noiseBuf) {
+    noiseBuf = actx.createBuffer(1, Math.floor(actx.sampleRate * 1.5), actx.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  }
+  return noiseBuf;
+}
+function noise(t, dur, vol, type, f0, f1, q) {
+  const s = actx.createBufferSource(); s.buffer = getNoise();
+  const f = actx.createBiquadFilter(); f.type = type; f.frequency.setValueAtTime(f0, t);
+  if (f1 && f1 !== f0) f.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  f.Q.value = q || 1;
+  const g = actx.createGain(); envG(g, t, 0.004, dur, vol);
+  s.connect(f); f.connect(g); g.connect(actx.destination); s.start(t, Math.random() * 0.3); s.stop(t + dur + 0.05);
+}
+function sfx(name) {
+  if (!sOK()) return;
+  try {
+    const t = actx.currentTime;
+    switch (name) {
+      case 'click_off': noise(t, 0.04, 0.2, 'highpass', 3000); tone('square', 110, 60, t, 0.05, 0.05); tone('sawtooth', 100, 100, t, 0.07, 0.03); break;
+      case 'click_on': noise(t, 0.04, 0.2, 'highpass', 3500); tone('square', 200, 260, t, 0.05, 0.05); tone('sawtooth', 120, 120, t, 0.09, 0.04); break;
+      case 'powerdown':
+        tone('sawtooth', 420, 36, t, 0.8, 0.16); tone('sine', 72, 26, t + 0.05, 0.9, 0.3);
+        noise(t, 0.5, 0.12, 'lowpass', 2200, 120, 0.7); noise(t, 0.1, 0.25, 'highpass', 2400);
+        [0.9, 1.7, 2.5].forEach(b => { tone('sine', 62, 38, t + b, 0.16, 0.32); tone('sine', 58, 36, t + b + 0.18, 0.18, 0.28); });
+        break;
+      case 'powerup':
+        noise(t, 0.05, 0.3, 'highpass', 3000); tone('sawtooth', 50, 130, t, 0.9, 0.08);
+        tone('square', 1800, 900, t, 0.06, 0.04); tone('sine', 1200, 1200, t + 0.3, 0.15, 0.03); break;
+      case 'teleport':
+        noise(t, 0.9, 0.2, 'bandpass', 200, 2500, 2); tone('sine', 900, 80, t, 0.9, 0.12);
+        noise(t + 0.9, 0.9, 0.16, 'bandpass', 2500, 200, 2); tone('sine', 80, 500, t + 0.9, 0.9, 0.08); break;
+      case 'boards':
+        [0, 0.12, 0.24, 0.36].forEach(d => {
+          noise(t + d, 0.2, 0.28, 'lowpass', 1400, 300, 0.8); noise(t + d, 0.05, 0.25, 'highpass', 2500);
+          tone('square', 180 - d * 100, 80, t + d, 0.1, 0.06);
+        });
+        tone('sine', 90, 36, t + 0.55, 0.35, 0.3); break;
+      case 'item': tone('square', 523, 523, t, 0.09, 0.07); tone('square', 659, 659, t + 0.09, 0.09, 0.07); tone('square', 784, 784, t + 0.18, 0.18, 0.07); break;
+      case 'squeak': tone('square', 880, 1320, t + 0.2, 0.08, 0.05); tone('square', 1320, 1760, t + 0.28, 0.1, 0.05); break;
+      case 'lever':
+        noise(t, 0.06, 0.3, 'highpass', 1500); tone('square', 140, 60, t, 0.15, 0.12);
+        noise(t + 0.18, 0.12, 0.25, 'bandpass', 900, 400, 3); tone('sine', 55, 35, t + 0.2, 0.4, 0.25); break;
+      case 'gate':
+        for (let k = 0; k < 10; k++) noise(t + 2.8 + k * 0.32, 0.3, 0.13, 'lowpass', 450 + Math.random() * 300, 150, 1);
+        tone('sawtooth', 46, 38, t + 2.8, 3.3, 0.09); tone('sine', 60, 28, t + 6.1, 0.5, 0.3); noise(t + 6.1, 0.3, 0.2, 'lowpass', 900, 150, 0.8); break;
+      case 'crash':
+        noise(t, 0.4, 0.3, 'lowpass', 1600, 200, 0.7); tone('sine', 90, 35, t, 0.5, 0.35);
+        [0.55, 0.9, 1.4].forEach(d => noise(t + d, 0.15, 0.1, 'bandpass', 1800, 900, 1)); break;
+ case 'encounter': [880, 660, 440].forEach((f, i) => tone('square', f, f, t + i * 0.12, 0.1, 0.08)); break;
+      case 'move': tone('square', 440, 440, t, 0.04, 0.05); break;
+      case 'select': tone('square', 660, 880, t, 0.07, 0.06); break;
+      case 'slash': noise(t, 0.15, 0.3, 'highpass', 3000, 1000); tone('sawtooth', 900, 200, t, 0.15, 0.1); break;
+      case 'enemyhit': noise(t, 0.2, 0.3, 'lowpass', 1500, 200, 0.8); tone('square', 200, 60, t, 0.15, 0.12); break;
+      case 'playerhit': tone('square', 220, 90, t, 0.12, 0.16); noise(t, 0.08, 0.2, 'highpass', 2000); break;
+      case 'heal': tone('triangle', 523, 1046, t, 0.28, 0.1); tone('triangle', 784, 1568, t + 0.1, 0.22, 0.07); break;
+      case 'break': tone('square', 300, 60, t, 0.4, 0.15); noise(t, 0.3, 0.25, 'highpass', 1500, 600); break;
+      case 'dust': noise(t, 1.2, 0.2, 'bandpass', 2500, 400, 1); tone('sawtooth', 300, 40, t, 1.0, 0.07); break;
+      case 'frost': [1568, 1976, 2349, 2637, 3136].forEach((f, i) => tone('sine', f, f * 0.99, t + i * 0.08, 0.25, 0.04)); noise(t + 1.1, 0.1, 0.3, 'highpass', 3500); tone('sine', 120, 50, t + 1.2, 0.3, 0.15); break;
+      case 'hatch': noise(t + 0.2, 2.4, 0.16, 'highpass', 4500, 1500, 0.6); tone('sawtooth', 48, 36, t, 2.4, 0.1); noise(t, 0.15, 0.3, 'bandpass', 800, 300, 3); tone('sine', 60, 30, t + 2.4, 0.4, 0.25); break;
+      case 'shot': noise(t, 0.09, 0.3, 'highpass', 1800, 700, 0.8); tone('square', 320, 70, t, 0.1, 0.1); tone('sine', 120, 45, t, 0.12, 0.2); break;
+      case 'beep': tone('square', 1200, 1200, t, 0.08, 0.06); tone('square', 1600, 1600, t + 0.11, 0.12, 0.06); break;
+      case 'fall': {                                                    // свист ветра в шахте
+        const s = actx.createBufferSource(); s.buffer = getNoise(); s.loop = true;
+        const f = actx.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 0.8;
+        f.frequency.setValueAtTime(300, t); f.frequency.exponentialRampToValueAtTime(1400, t + 6);
+        const g = actx.createGain(); g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(0.16, t + 1.5); g.gain.setValueAtTime(0.16, t + 5); g.gain.linearRampToValueAtTime(0, t + 7);
+        s.connect(f); f.connect(g); g.connect(actx.destination); s.start(t); s.stop(t + 7.1);
+        break;
+      }
+    }
+  } catch (e) {}
+}
+// голос фумо: короткие писклявые «блипы» на каждую букву, как в Undertale
+function voiceBlip(ch) {
+  if (!sOK() || !/[A-Za-zА-Яа-яЁё]/.test(ch)) return;
+  try {
+    const t = actx.currentTime;
+    const vowel = /[аеёиоуыэюяaeiou]/i.test(ch);
+    const f = (vowel ? 760 : 640) + (ch.charCodeAt(0) % 6) * 28 + Math.random() * 20;
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = 'square'; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f * 0.96, t + 0.05);
+    g.gain.setValueAtTime(0.045, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
+    o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + 0.06);
+  } catch (e) {}
+}
+
+// ===================== ЛЮК, КАДЕТ LaS И БОЙ В СТИЛЕ UNDERTALE =====================
+TRACKS.battle = { bpm: 150, lead: 'square', leadVol: 0.06, bars: [
+  { bass: 45, arp: [57, 60, 64], mel: [76, null, 72, null, 76, 79, null, 76] },
+  { bass: 41, arp: [57, 60, 65], mel: [77, null, 72, null, 77, 81, null, 77] },
+  { bass: 43, arp: [55, 59, 62], mel: [74, null, 71, null, 74, 77, null, 74] },
+  { bass: 40, arp: [56, 59, 64], mel: [76, null, 80, null, 83, null, 80, 76] }
+] };
+const CAD_HEAD = [
+  C('KKKKKKKK'), C('KKKKKggKKKKK'), C('KKKKKKKKKKKKKK'), C('GSSSSSSSSSSG'),
+  C('GBbBBBBBBBBG'), C('GBBBBBBBBBBG'), C('GKKKKKKKKKKG'), C('KKKKKKKKKK'), C('KKKKKKKK'), C('SSSSSS')
+];
+const cadetImg = makeFig([...CAD_HEAD, ...LAS_TORSO], 'lasFront');
+const HEART = ['.XX.XX.', 'XXXXXXX', 'XXXXXXX', '.XXXXX.', '..XXX..', '...X...'];
+function drawHeart(x, y, s, color) {
+  ctx.fillStyle = color || '#f00';
+  HEART.forEach((r, j) => { for (let i = 0; i < 7; i++) if (r[i] === 'X') ctx.fillRect(Math.round(x - 3.5 * s + i * s), Math.round(y - 3 * s + j * s), s, s); });
+}
+
+let hatch = null, hatchOpen = 0, cadetOut = false, cadetDefeated = false, enc = null;
+function startHatch() { hatch = { t: 0 }; stopMusic(0.3); }
+function startEncounter() { enc = { t: 0 }; stopMusic(0.01); sfx('encounter'); }
+
+// люк: створка уезжает вверх, когда фумо взломает замок
+OBJECTS.push({ y: 232, draw: g => {
+  const h = Math.round(128 * (1 - hatchOpen) / 4) * 4;
+  if (h > 0) {
+    g.fillStyle = '#2a3238'; g.fillRect(3548, 104, 94, h);
+    for (let y = 108; y < 104 + h; y += 24) { g.fillStyle = (y / 24) % 2 ? '#6a5a2a' : '#14181c'; g.fillRect(3548, y, 94, Math.min(10, 104 + h - y)); }
+    if (h > 70) { g.fillStyle = '#8a9aa4'; g.fillRect(3584, 150, 22, 22); g.fillStyle = '#14181c'; g.fillRect(3593, 150, 4, 22); g.fillRect(3584, 159, 22, 4); }
+  }
+  if (hatch) {
+    const t = hatch.t;
+    if (t > 0.3 && t < 1.7) {                                     // иней расползается по замку
+      const r = 6 + (t - 0.3) * 26;
+      g.fillStyle = 'rgba(184,240,248,0.85)';
+      for (let i = 0; i < 26; i++) { const a = i * 2.4, d = (i % 5 + 1) / 5 * r; g.fillRect(Math.round(3595 + Math.cos(a) * d) - 2, Math.round(161 + Math.sin(a) * d) - 2, 4, 4); }
+    }
+    if (t > 1.5 && t < 1.65) { g.fillStyle = 'rgba(255,255,255,0.8)'; g.fillRect(3560, 130, 70, 60); }
+    if (t > 1.8 && t < 4.4) {                                     // пар из люка
+      g.fillStyle = 'rgba(200,215,225,0.35)';
+      for (let i = 0; i < 14; i++) g.fillRect(3552 + (i * 17) % 84, 230 - ((t * 60 + i * 23) % 80), 10, 8);
+    }
+  }
+} });
+OBJECTS.push({ y: 262, draw: g => { if (cadetOut && !cadetDefeated) drawFig(cadetImg, 3595, 262, 3); } });
+function drawFumoHatch() {
+  const t = hatch.t, k = Math.min(1, t / 0.8);
+  const sx = player.x + 26, sy = player.y - 46, tx = 3556, ty = 208;
+  drawFumoAt(ctx, sx + (tx - sx) * k, sy + (ty - sy) * k + Math.round(Math.sin(t * 6) * 2), 3);
+}
+
+// ---------- бой ----------
+let bt = null;
+const BOX = { x: 215, y: 250, w: 380, h: 130 };
+function newBattle() {
+  return { st: 'intro', t: 0, sel: 0, sub: 0, hp: 20, maxHp: 20, ehp: 40, emax: 40, mercy: 0, talked: false, praised: false, ex: 405,
+    turn: 0, text: '', typed: 0, box: { x: BOX.x, y: BOX.y, w: BOX.w, h: BOX.h }, boxW: 380, heart: { x: 405, y: 315 }, inv: 0, bullets: [],
+    atk: null, bar: 0, enemyShake: 0, dmgNum: null, eAlpha: 1, dust: [], bubble: null, result: null, tips: [], tipShown: {}, tip: null, shards: [], hitFlag: false };
+}
+function btSay(t) { bt.text = t; bt.typed = 0; }
+function tip(id, text) { if (bt.tipShown[id]) return; bt.tipShown[id] = true; bt.tips.push(text); }
+function startBattle() {
+  mode = 'battle'; bt = newBattle(); btSay('* Кадет LaS преграждает путь!');
+  for (const k in keys) keys[k] = false;
+  startMusic('battle');
+}
+function spareable() { return bt.mercy >= 2; }
+function startEnemyTurn() {
+  bt.st = 'enemyTalk'; bt.t = 0;
+  const base = ['Стой! Это запретная зона!', 'Не подходи, TFB!', 'Я... я не боюсь!', 'Командир предупреждал о вас!'];
+  const calm = ['Эй... ты не такой, как говорили...', 'Может, не надо драться?'];
+  const lines = spareable() ? ['Ладно... я не буду стрелять.'] : bt.mercy > 0 ? calm : base;
+  bt.bubble = { text: lines[bt.turn % lines.length], t: 0 };
+  bt.boxW = 380;
+}
+function startDodge() {
+  bt.st = 'dodge'; bt.t = 0; bt.boxW = 150; bt.bubble = null; bt.bullets = [];
+  bt.atk = { t: 0, dur: 6.5, cool: 0.35, pat: bt.turn % 3, state: 'idle', at: 0, tx: 0, ty: 0, queue: [], flash: 0 };
+  bt.heart = { x: 405, y: bt.box.y + bt.box.h / 2 };
+  tip('dodge', 'Он стреляет в тебя! Двигай красное сердце (стрелки или WASD). Красная линия показывает, куда прилетит пуля.');
+}
+function startFade(res) {
+  bt.st = 'fade'; bt.t = 0; bt.result = res;
+  if (res === 'kill') for (let i = 0; i < 60; i++) bt.dust.push({ x: 360 + Math.random() * 90, y: 50 + Math.random() * 140, vx: (Math.random() - 0.5) * 60, vy: -20 - Math.random() * 50, a: 1 });
+  sfx(res === 'kill' ? 'dust' : 'heal');
+  if (res === 'kill') { bt.tips = ['Ой... он... рассыпался?!']; bt.tip = null; }
+}
+function startSpare() {
+  bt.st = 'spareTalk'; bt.t = 0; bt.result = 'spare'; sfx('heal');
+  bt.bubble = { text: 'Спасибо... Я скажу, что тут никого не было. Только будь осторожнее... и не попадайся Дмитрию.', t: 0 };
+  btSay('* Ты пощадил Кадета LaS.');
+  bt.tips = ['Он правда уходит! У нас получилось!']; bt.tip = null;
+}
+function btConfirm() {
+  const b = bt;
+  switch (b.st) {
+    case 'menu':
+      sfx('select');
+      if (b.sel === 0) { b.st = 'fightTgt'; }
+      else if (b.sel === 1) { b.st = 'actTgt'; tip('act', 'ДЕЙСТВ: «Проверить» покажет слабости. Попробуй поговорить и похвалить — вдруг драться не придётся.'); }
+      else { b.st = 'mercyList'; b.sub = 0; }
+      break;
+    case 'fightTgt': b.st = 'fightBar'; b.bar = 0; tip('bar', 'Жми Z, когда белая полоска в центре, — удар получится сильнее!'); sfx('select'); break;
+    case 'actTgt': b.st = 'actList'; b.sub = 0; sfx('select'); break;
+    case 'actList': {
+      sfx('select');
+      let t;
+      if (b.sub === 0) t = '* КАДЕТ LaS  АТК 6  ЗАЩ 2\n* Совсем зелёный. Держится строго, но у него дрожат руки.';
+      else if (b.sub === 1) {
+        if (!b.talked) { b.talked = true; b.mercy++; t = '* Ты заговариваешь с кадетом.\n* «Почему ты не атакуешь?»'; }
+        else t = '* Ты ещё раз пытаешься заговорить. Кадет молчит.';
+      } else {
+        if (!b.praised) { b.praised = true; b.mercy++; t = '* Ты хвалишь его выправку.\n* Кадет краснеет и неловко опускает винтовку.'; }
+        else t = '* Кадет и так уже смущён.';
+      }
+      if (spareable() && !b.spareTold) { b.spareTold = true; t += '\n* Кадет LaS больше не хочет сражаться.'; tip('spare', 'Имя кадета стало жёлтым! Теперь его можно пощадить: ПОЩАДА → Пощадить.'); }
+      btSay(t); b.st = 'resultText'; break;
+    }
+    case 'mercyList':
+      if (b.sub === 0) {
+        if (spareable()) startSpare();
+        else { sfx('select'); btSay('* Кадет LaS ещё не готов сдаться.'); b.st = 'resultText'; }
+      } else { sfx('select'); btSay('* Ты пытаешься сбежать, но позади запертая дверь.'); b.st = 'resultText'; }
+      break;
+    case 'resultText': if (b.typed >= b.text.length) startEnemyTurn(); else b.typed = b.text.length; break;
+    case 'fightBar': {
+      const d = Math.abs(b.bar - 190);
+      const dmg = Math.max(3, Math.round(15 * (1 - d / 190) + Math.random() * 2));
+      b.ehp = Math.max(0, b.ehp - dmg); b.dmgNum = { v: dmg, t: 0 }; b.enemyShake = 0.7; b.hitFlag = false;
+      b.st = 'fightAnim'; b.t = 0; sfx('slash'); break;
+    }
+    case 'winText': if (b.typed >= b.text.length) endBattle(); else b.typed = b.text.length; break;
+    case 'gameover': retryBattle(); break;
+  }
+}
+function btCancel() {
+  const b = bt;
+  if (['fightTgt', 'actTgt', 'mercyList'].includes(b.st)) { b.st = 'menu'; sfx('move'); }
+  else if (b.st === 'actList') { b.st = 'actTgt'; sfx('move'); }
+}
+function btNav(dx, dy) {
+  const b = bt;
+  if (b.st === 'menu' && dx) { b.sel = (b.sel + dx + 3) % 3; sfx('move'); }
+  else if (b.st === 'actList' && dy) { b.sub = (b.sub + dy + 3) % 3; sfx('move'); }
+  else if (b.st === 'mercyList' && dy) { b.sub = (b.sub + dy + 2) % 2; sfx('move'); }
+}
+addEventListener('keydown', e => {
+  if (mode !== 'battle' || !bt || e.repeat) return;
+  const c = e.code;
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(c)) e.preventDefault();
+  if (c === 'ArrowLeft' || c === 'KeyA') btNav(-1, 0);
+  else if (c === 'ArrowRight' || c === 'KeyD') btNav(1, 0);
+  else if (c === 'ArrowUp' || c === 'KeyW') btNav(0, -1);
+  else if (c === 'ArrowDown' || c === 'KeyS') btNav(0, 1);
+  else if (c === 'KeyZ' || c === 'Enter' || c === 'Space') btConfirm();
+  else if (c === 'KeyX' || c === 'ShiftLeft' || c === 'ShiftRight' || c === 'Backspace') btCancel();
+});
+function retryBattle() {
+  const old = bt;
+  bt = newBattle(); bt.tipShown = old.tipShown; bt.st = 'menu';
+  btSay('* Ты поднимаешься на ноги. Бой продолжается!');
+  bt.tips.push('Не сдавайся! Я тебя подлечила — давай ещё раз!');
+  startMusic('battle');
+}
+function endBattle() {
+  const res = bt.result;
+  mode = 'game'; gameFade = 1; cadetDefeated = true; cadetOut = false;
+  for (const k in keys) keys[k] = false;
+  player.x = 3500; player.y = 330; player.dir = 'right'; player.moving = false; player.phase = 0;
+  stopMusic(0.2); startMusic('fumo');
+  battleRes = res; haveCard = res !== 'spare'; cadetWaits = res === 'spare';
+  openDialog(res === 'spare'
+    ? [{ n: 'Фумо', t: 'Ты не стал драться — молодец! Видишь, не всегда нужны кулаки.' },
+       'Кадет коротко кивает, поправляет кепку и уходит в тёмный проход впереди.',
+       'Люк остался открытым. Дальше — проход.']
+    : [{ n: 'Фумо', t: '...Ты его убил. Наверное, по-другому было нельзя, но мне не по себе. Давай уйдём отсюда.' },
+       'Среди праха что-то блеснуло. Это ключ-карта. Фумо подхватывает её.',
+       { n: 'Фумо', t: 'Заберу на всякий случай. Вдруг пригодится...' },
+       'Люк остался открытым. Дальше — проход.']);
+}
+
+function updateBattle(dt) {
+  const b = bt;
+  b.t += dt;
+  b.typed = Math.min(b.text.length, b.typed + dt * 45);
+  if (b.enemyShake > 0) b.enemyShake -= dt;
+  if (b.inv > 0) b.inv -= dt;
+  if (b.dmgNum) { b.dmgNum.t += dt; if (b.dmgNum.t > 1.3) b.dmgNum = null; }
+  if (b.bubble) b.bubble.t += dt * 30;
+  // подсказки фумо (с голосом)
+  if (!b.tip && b.tips.length) b.tip = { text: b.tips.shift(), t: 0, hold: 0 };
+  if (b.tip) {
+    const a = Math.floor(b.tip.t); b.tip.t += dt * 28;
+    const n = Math.min(Math.floor(b.tip.t), b.tip.text.length);
+    for (let k = a; k < n; k++) voiceBlip(b.tip.text[k]);
+    if (n >= b.tip.text.length) { b.tip.hold += dt; if (b.tip.hold > 3.2 + b.tip.text.length * 0.02) b.tip = null; }
+  }
+  b.box.w += (b.boxW - b.box.w) * Math.min(1, dt * 10);
+  b.box.x = 405 - b.box.w / 2;
+  switch (b.st) {
+    case 'intro':
+      if (b.t > 1.4) {
+        b.st = 'menu'; btSay('* Что будешь делать?');
+        tip('m1', 'Это бой! Выбирай стрелками или A/D, подтверждай Z, отмена — X.');
+        tip('m2', 'БОЙ — ударить ломом. ДЕЙСТВ — осмотреть и поговорить. ПОЩАДА — закончить бой мирно.');
+      }
+      break;
+    case 'fightBar':
+      b.bar += dt * 420;
+      if (b.bar >= 380) { b.dmgNum = { v: 'ПРОМАХ', t: 0, miss: true }; b.st = 'fightAnim'; b.t = 0; b.hitFlag = true; }
+      break;
+    case 'fightAnim':
+      if (!b.hitFlag && b.t > 0.3) { b.hitFlag = true; sfx('enemyhit'); }
+      if (b.t > 1.3) { if (b.ehp <= 0) startFade('kill'); else startEnemyTurn(); }
+      break;
+    case 'enemyTalk':
+      if (b.t > 2.2) { if (spareable()) { b.bubble = null; b.st = 'afterDodge'; b.t = 0; b.turn++; } else startDodge(); }   // не хочет драться — ход пропущен
+      break;
+    case 'spareTalk':
+      if (b.t > 3.8) { b.st = 'leave'; b.t = 0; b.bubble = null; }
+      break;
+    case 'leave':
+      b.ex = 405 + b.t * 170;
+      if (b.ex > 700) {
+        b.st = 'winText'; b.ex = 405; b.eAlpha = 0;
+        btSay('* ВЫ ПОБЕДИЛИ!\n* Получено 0 EXP и 0 золота.');
+        b.tips = ['Видишь, драться необязательно! Ты молодец!']; b.tip = null;
+      }
+      break;
+    case 'dodge': {
+      const a = b.atk; a.t += dt; a.cool -= dt; if (a.flash > 0) a.flash -= dt;
+      const sp = 1 + b.turn * 0.1, bx = b.box, mz = muzzle(b);
+      const shoot = (ang, spd) => b.bullets.push({ x: mz.x, y: mz.y, vx: Math.cos(ang) * spd * sp, vy: Math.sin(ang) * spd * sp });
+      if (a.state === 'idle' && a.cool <= 0 && a.t < a.dur - 0.7) { a.state = 'aim'; a.at = 0; a.tx = b.heart.x; a.ty = b.heart.y; }
+      else if (a.state === 'aim') {
+        a.at += dt;
+        if (a.at < 0.3) { a.tx = b.heart.x; a.ty = b.heart.y; }       // прицел следит за сердцем, потом замирает
+        if (a.at >= 0.55) {
+          const ang = Math.atan2(a.ty - mz.y, a.tx - mz.x);
+          if (a.pat === 0) { shoot(ang, 360); a.flash = 0.08; sfx('shot'); a.cool = 0.5; }                                   // одиночный
+          else if (a.pat === 1) { for (let i = 0; i < 5; i++) a.queue.push({ at: a.t + i * 0.11, ang: ang + (Math.random() - 0.5) * 0.1 }); a.cool = 0.75; }  // очередь
+          else { for (let i = -2; i <= 2; i++) shoot(ang + i * 0.2, 250); a.flash = 0.08; sfx('shot'); a.cool = 0.7; }       // веер
+          a.state = 'idle';
+        }
+      }
+      while (a.queue.length && a.queue[0].at <= a.t) { const q = a.queue.shift(); shoot(q.ang, 330); a.flash = 0.06; sfx('shot'); }
+      // движение сердца
+      const dx = (keys.right ? 1 : 0) - (keys.left ? 1 : 0), dy = (keys.down ? 1 : 0) - (keys.up ? 1 : 0), l = Math.hypot(dx, dy) || 1;
+      b.heart.x = Math.max(bx.x + 12, Math.min(bx.x + bx.w - 12, b.heart.x + dx / l * 150 * dt));
+      b.heart.y = Math.max(bx.y + 12, Math.min(bx.y + bx.h - 12, b.heart.y + dy / l * 150 * dt));
+      b.bullets.forEach(u => {
+        u.x += u.vx * dt; u.y += u.vy * dt;
+        if (b.inv <= 0 && Math.hypot(u.x - b.heart.x, u.y - b.heart.y) < 9) {
+          u.dead = true; b.hp -= 4; b.inv = 1.0; sfx('playerhit');
+          if (b.hp <= 8) tip('low', 'HP на исходе! Следи за красной линией прицела — она показывает, куда он выстрелит.');
+          if (b.hp <= 0) { b.hp = 0; b.st = 'heartBreak'; b.t = 0; b.hit = false; }
+        }
+      });
+      b.bullets = b.st === 'dodge' ? b.bullets.filter(u => !u.dead && u.y < 480 && u.y > -30 && u.x > 150 && u.x < 660) : [];
+      if (b.st === 'dodge' && a.t > a.dur) { b.bullets = []; b.st = 'afterDodge'; b.t = 0; b.boxW = 380; b.turn++; }
+      break;
+    }
+    case 'afterDodge':
+      if (b.t > 0.45) {
+        b.st = 'menu';
+        btSay(spareable() ? '* Кадет опустил оружие. Он ждёт твоего решения.' : b.mercy > 0 ? '* Кадет колеблется.' : ['* Кадет LaS целится в тебя дрожащими руками.', '* Кадет косится на твою форму TFB.', '* Пахнет оружейной смазкой и страхом.'][b.turn % 3]);
+      }
+      break;
+    case 'heartBreak':
+      if (!b.hit && b.t > 0.6) { b.hit = true; sfx('break'); for (let i = 0; i < 7; i++) b.shards.push({ x: b.heart.x, y: b.heart.y, vx: (Math.random() - 0.5) * 220, vy: -80 - Math.random() * 120 }); }
+      b.shards.forEach(s => { s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 400 * dt; });
+      if (b.t > 2.4) { b.st = 'gameover'; b.t = 0; b.tip = { text: 'Не сдавайся! Подожди, я тебя подлечу — и попробуем ещё раз!', t: 0, hold: 0 }; b.tips = []; }
+      break;
+    case 'fade':
+      b.eAlpha = Math.max(0, 1 - b.t / 1.4);
+      b.dust.forEach(d => { d.x += d.vx * dt; d.y += d.vy * dt; d.a = Math.max(0, 1 - b.t / 1.6); });
+      if (b.t > 1.8) {
+        b.st = 'winText';
+        btSay(b.result === 'kill' ? '* ВЫ ПОБЕДИЛИ!\n* Получено 8 EXP и 12 золота.' : '* ВЫ ПОБЕДИЛИ!\n* Получено 0 EXP и 0 золота.');
+        b.tips = ['Ты убил его... Мне как-то не по себе. Давай просто пойдём дальше.']; b.tip = null;
+      }
+      break;
+  }
+}
+
+function btWrapLines(text, maxW) {
+  const out = [];
+  text.split('\n').forEach(par => wrapText(par, maxW).forEach(l => out.push(l)));
+  return out;
+}
+function boxText(text, x, y, maxW, typed) {
+  const compact = text.includes('Кадет LaS больше не хочет сражаться.');
+  const fontSize = compact ? 14 : 20;
+  const lineGap = compact ? 22 : 27;
+  ctx.font = `bold ${fontSize}px "Courier New", monospace`; ctx.fillStyle = '#fff'; ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+  let n = Math.floor(typed);
+  btWrapLines(text, maxW).forEach((ln, k) => { ctx.fillText(ln.slice(0, Math.max(0, n)), x, y + k * lineGap); n -= ln.length + 1; });
+}
+function muzzle(b) { return { x: Math.round(b.ex) + 43, y: 170 }; }
+function armed(b) { return !spareable() && !['spareTalk', 'leave', 'fade', 'winText', 'gameover', 'intro'].includes(b.st); }
+function drawGun(b) {
+  const x = Math.round(b.ex), f = 190;
+  ctx.fillStyle = '#16161c'; ctx.fillRect(x + 37, f - 66, 12, 22); ctx.fillRect(x + 40, f - 44, 6, 24);
+  ctx.fillStyle = '#3a3a46'; ctx.fillRect(x + 37, f - 66, 12, 3); ctx.fillRect(x + 49, f - 62, 6, 16);
+  ctx.fillStyle = '#0c0c10'; ctx.fillRect(x + 40, f - 22, 6, 3);
+  if (b.st === 'dodge' && b.atk && b.atk.flash > 0) {                    // вспышка выстрела
+    const mx = x + 43, my = f - 18;
+    ctx.fillStyle = '#ffd060'; ctx.fillRect(mx - 12, my - 3, 24, 6); ctx.fillRect(mx - 3, my - 4, 6, 18);
+    ctx.fillStyle = '#fff'; ctx.fillRect(mx - 5, my - 2, 10, 5);
+  }
+}
+function drawIcon(i, x, y, col) {
+  ctx.fillStyle = col;
+  if (i === 0) { for (let k = 0; k < 14; k++) ctx.fillRect(x + 2 + k, y + 16 - k, 3, 3); ctx.fillRect(x + 14, y, 6, 3); ctx.fillRect(x + 17, y, 3, 6); }
+  else if (i === 1) {
+    ctx.fillRect(x, y + 2, 20, 13); ctx.fillRect(x + 4, y + 15, 4, 4);
+    ctx.fillStyle = '#150c00'; ctx.fillRect(x + 2, y + 4, 16, 9);
+    ctx.fillStyle = col; ctx.fillRect(x + 5, y + 7, 3, 3); ctx.fillRect(x + 10, y + 7, 3, 3); ctx.fillRect(x + 15, y + 7, 2, 3);
+  } else { ctx.fillRect(x + 3, y, 2, 20); ctx.fillRect(x + 5, y, 13, 9); ctx.fillStyle = '#150c00'; ctx.fillRect(x + 15, y, 3, 3); }
+}
+function drawFumoPanel(b) {
+  ctx.fillStyle = '#0b0d14'; ctx.fillRect(0, 0, 170, 480);
+  ctx.fillStyle = '#2a3140'; ctx.fillRect(170, 0, 3, 480);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillStyle = '#8fe3ec'; ctx.font = 'bold 14px "Courier New", monospace'; ctx.fillText('ФУМО', 10, 8);
+  ctx.fillStyle = '#6a7585'; ctx.font = 'bold 10px "Courier New", monospace';
+  ctx.fillText('подсказки по бою', 56, 11);
+  ctx.fillText('←→↑↓ / WASD  выбор', 10, 28); ctx.fillText('Z  подтвердить', 10, 40); ctx.fillText('X  назад', 10, 52);
+  drawFumoAt(ctx, 86, 462 + Math.round(Math.sin(b.t * 2)), 5);
+  if (b.tip) {
+    ctx.font = 'bold 13px "Courier New", monospace';
+    const lines = wrapText(b.tip.text, 136), h = lines.length * 17 + 16, y0 = 335 - h;
+    ctx.fillStyle = '#8fe3ec'; ctx.fillRect(11, y0, 148, h); ctx.fillRect(8, y0 + 3, 154, h - 6);
+    ctx.fillStyle = '#fff'; ctx.fillRect(14, y0 + 3, 142, h - 6); ctx.fillRect(11, y0 + 6, 148, h - 12);
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.moveTo(58, y0 + h - 3); ctx.lineTo(92, y0 + h - 3); ctx.lineTo(76, y0 + h + 15); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#111'; ctx.textBaseline = 'top';
+    let m = Math.floor(b.tip.t);
+    lines.forEach((ln, i) => { ctx.fillText(ln.slice(0, Math.max(0, m)), 16, y0 + 8 + i * 17); m -= ln.length + 1; });
+  }
+}
+function drawEnemyPlate(b) {
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 14px "Courier New", monospace'; ctx.fillText('КАДЕТ LaS', 215, 14);
+  ctx.font = 'bold 10px "Courier New", monospace'; ctx.fillStyle = '#9aa5b5';
+  ctx.fillText('HP', 215, 34); ctx.fillText('ДОВЕРИЕ', 215, 50);
+  ctx.fillStyle = '#333'; ctx.fillRect(235, 33, 86, 10);
+  ctx.fillStyle = '#2c2'; ctx.fillRect(235, 33, Math.round(86 * b.ehp / b.emax), 10);
+  ctx.strokeStyle = '#667'; ctx.lineWidth = 1; ctx.strokeRect(235.5, 33.5, 85, 9);
+  for (let i = 0; i < 2; i++) {
+    ctx.fillStyle = b.mercy > i ? '#ff0' : '#3a3f4a'; const x = 270 + i * 18;
+    ctx.fillRect(x + 3, 50, 4, 4); ctx.fillRect(x, 53, 10, 4); ctx.fillRect(x + 3, 57, 4, 4);
+  }
+}
+function drawBattle() {
+  const b = bt;
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 640, 480);
+  drawFumoPanel(b);
+  if (b.st === 'gameover') {
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 34px "Courier New", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('НЕ СДАВАЙСЯ!', 406, 210);
+    ctx.font = '16px "Courier New", monospace'; ctx.fillStyle = '#aaa'; ctx.fillText('Z — попробовать снова', 406, 262); ctx.textAlign = 'left';
+    return;
+  }
+  drawEnemyPlate(b);
+  // враг
+  if (b.eAlpha > 0) {
+    ctx.globalAlpha = b.eAlpha;
+    const sx = b.enemyShake > 0 ? Math.round(Math.sin(b.t * 60) * 6) : 0;
+    const bob = b.st === 'leave' ? Math.round(Math.abs(Math.sin(b.t * 9)) * 3) : Math.round(Math.sin(b.t * 2) * 2);
+    const rec = b.st === 'dodge' && b.atk.flash > 0.03 ? -3 : 0;
+    const keep = b.ex;
+    b.ex = keep + sx;
+    drawRig(cadetRig, b.ex, 190 - bob + rec, 5, cadetBattlePose(b));
+    if (armed(b)) drawGun(b);
+    b.ex = keep;
+    ctx.globalAlpha = 1;
+  }
+  b.dust.forEach(d => { ctx.fillStyle = 'rgba(230,235,240,' + d.a + ')'; ctx.fillRect(Math.round(d.x), Math.round(d.y), 4, 4); });
+  // удар и урон
+  if (b.st === 'fightAnim' && b.t < 0.45 && b.dmgNum && !b.dmgNum.miss) {
+    const p = b.t / 0.45; ctx.strokeStyle = '#ffd0d0'; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(350, 50); ctx.lineTo(350 + 110 * p, 50 + 140 * p); ctx.stroke();
+  }
+  if (b.dmgNum) {
+    const d = b.dmgNum;
+    ctx.font = 'bold 30px "Courier New", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = 5; ctx.strokeStyle = '#000'; ctx.strokeText(String(d.v), 405, 50 - Math.min(1, d.t * 3) * 12);
+    ctx.fillStyle = d.miss ? '#aaa' : '#f22'; ctx.fillText(String(d.v), 405, 50 - Math.min(1, d.t * 3) * 12);
+    ctx.textAlign = 'left';
+  }
+  // реплика врага
+  if (b.bubble && (b.st === 'enemyTalk' || b.st === 'spareTalk')) {
+    ctx.font = 'bold 14px "Courier New", monospace';
+    const lines = wrapText(b.bubble.text, 130), h = lines.length * 18 + 16;
+    ctx.fillStyle = '#fff'; ctx.fillRect(478, 24, 148, h);
+    ctx.beginPath(); ctx.moveTo(478, 50); ctx.lineTo(462, 58); ctx.lineTo(478, 66); ctx.fill();
+    ctx.fillStyle = '#000'; ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+    let m = Math.floor(b.bubble.t); lines.forEach((ln, i) => { ctx.fillText(ln.slice(0, Math.max(0, m)), 486, 32 + i * 18); m -= ln.length + 1; });
+  }
+  // линия прицела и пули (рисуются поверх арены)
+  const drawShots = () => {
+  if (b.st === 'dodge') {
+    const a = b.atk;
+    if (a.state === 'aim') {
+      const mz = muzzle(b), k = Math.min(1, a.at / 0.55);
+      ctx.save(); ctx.setLineDash([7, 5]); ctx.strokeStyle = 'rgba(255,50,50,' + (0.3 + 0.5 * k) + ')'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(mz.x, mz.y); ctx.lineTo(a.tx, a.ty); ctx.stroke(); ctx.restore();
+      ctx.fillStyle = 'rgba(255,60,60,' + (0.4 + 0.6 * k) + ')';
+      ctx.fillRect(Math.round(a.tx) - 9, Math.round(a.ty) - 1, 5, 2); ctx.fillRect(Math.round(a.tx) + 4, Math.round(a.ty) - 1, 5, 2);
+      ctx.fillRect(Math.round(a.tx) - 1, Math.round(a.ty) - 9, 2, 5); ctx.fillRect(Math.round(a.tx) - 1, Math.round(a.ty) + 4, 2, 5);
+    }
+  }
+  b.bullets.forEach(u => {
+    const m = Math.hypot(u.vx, u.vy) || 1, ux = u.vx / m, uy = u.vy / m;
+    ctx.lineCap = 'butt';
+    ctx.strokeStyle = '#ffb040'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(u.x - ux * 16, u.y - uy * 16); ctx.lineTo(u.x, u.y); ctx.stroke();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(u.x - ux * 8, u.y - uy * 8); ctx.lineTo(u.x, u.y); ctx.stroke();
+  });
+  };
+  // арена
+  const bx = b.box;
+  ctx.fillStyle = '#000'; ctx.fillRect(bx.x, bx.y, bx.w, bx.h);
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 4; ctx.strokeRect(bx.x + 2, bx.y + 2, bx.w - 4, bx.h - 4);
+  ctx.strokeStyle = '#2a3140'; ctx.lineWidth = 1; ctx.strokeRect(bx.x + 6.5, bx.y + 6.5, bx.w - 13, bx.h - 13);
+  drawShots();
+  const txtStates = ['menu', 'resultText', 'winText', 'intro', 'spareTalk', 'leave'];
+  if (txtStates.includes(b.st)) boxText(b.text, bx.x + 20, bx.y + 18, bx.w - 40, b.typed);
+  ctx.font = 'bold 20px "Courier New", monospace'; ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+  const listRow = (i, label, col, sel) => {
+    ctx.fillStyle = col || '#fff'; ctx.fillText('* ' + label, bx.x + 58, bx.y + 22 + i * 32);
+    if (sel) drawHeart(bx.x + 34, bx.y + 33 + i * 32, 3);
+  };
+  if (b.st === 'fightTgt' || b.st === 'actTgt') listRow(0, 'Кадет LaS', spareable() ? '#ff0' : '#fff', true);
+  if (b.st === 'actList') ['Проверить', 'Поговорить', 'Похвалить'].forEach((t, i) => listRow(i, t, '#fff', b.sub === i));
+  if (b.st === 'mercyList') { listRow(0, 'Пощадить', spareable() ? '#ff0' : '#fff', b.sub === 0); listRow(1, 'Бежать', '#fff', b.sub === 1); }
+  if (b.st === 'fightBar') {
+    const g = ctx.createLinearGradient(bx.x, 0, bx.x + bx.w, 0);
+    g.addColorStop(0, '#222'); g.addColorStop(0.5, '#fff'); g.addColorStop(1, '#222');
+    ctx.fillStyle = g; ctx.fillRect(bx.x + 12, bx.y + 20, bx.w - 24, bx.h - 40);
+    ctx.fillStyle = '#000'; for (let i = 0; i < 9; i++) ctx.fillRect(bx.x + 24 + i * 40, bx.y + 20, 4, bx.h - 40);
+    const px = bx.x + b.bar, fl = Math.floor(b.t * 12) % 2;
+    ctx.fillStyle = '#000'; ctx.fillRect(px - 6, bx.y + 12, 12, bx.h - 24);
+    ctx.fillStyle = fl ? '#fff' : '#ff0'; ctx.fillRect(px - 3, bx.y + 14, 6, bx.h - 28);
+  }
+  // сердце
+  if (b.st === 'dodge' && (b.inv <= 0 || Math.floor(b.inv * 12) % 2)) drawHeart(b.heart.x, b.heart.y, 3);
+  if (b.st === 'heartBreak') {
+    if (b.t < 0.6) drawHeart(b.heart.x + Math.round(Math.sin(b.t * 80) * 2), b.heart.y, 3);
+    else b.shards.forEach(s => { ctx.fillStyle = '#f00'; ctx.fillRect(Math.round(s.x), Math.round(s.y), 6, 6); });
+  }
+  // нижняя панель: имя, HP, кнопки
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.font = 'bold 16px "Courier New", monospace'; ctx.fillStyle = '#fff';
+  ctx.fillText('ИГРОК', 215, 394); ctx.fillText('LV 1', 295, 394);
+  ctx.font = 'bold 12px "Courier New", monospace'; ctx.fillStyle = '#9aa5b5'; ctx.fillText('HP', 358, 398);
+  ctx.fillStyle = '#c00'; ctx.fillRect(382, 394, 90, 18);
+  ctx.fillStyle = '#ff0'; ctx.fillRect(382, 394, Math.round(90 * b.hp / b.maxHp), 18);
+  ctx.strokeStyle = '#555'; ctx.lineWidth = 2; ctx.strokeRect(381, 393, 92, 20);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 16px "Courier New", monospace'; ctx.fillText(b.hp + ' / ' + b.maxHp, 482, 394);
+  ['БОЙ', 'ДЕЙСТВ.', 'ПОЩАДА'].forEach((name, i) => {
+    const x = 215 + i * 130, y = 425, sel = b.st === 'menu' && b.sel === i, col = sel ? '#ff0' : '#f80';
+    ctx.fillStyle = sel ? '#2a2400' : '#150c00'; ctx.fillRect(x, y, 120, 36);
+    ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.strokeRect(x + 1.5, y + 1.5, 117, 33);
+    if (sel) drawHeart(x + 20, y + 18, 3); else drawIcon(i, x + 10, y + 8, col);
+    ctx.fillStyle = col; ctx.font = 'bold 15px "Courier New", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(name, x + 76, y + 19); ctx.textAlign = 'left';
+  });
+}
+
+let emerge = null, dlg = null, worldClock = 0;
+function openDialog(lines, onDone) { dlg = { lines, i: 0, t: 0, onDone }; }
+function nearestSpot() {
+  let best = null, bd = 1e9;
+  for (const s of SPOTS) { if (s.cond && !s.cond()) continue; const d = Math.hypot(player.x - s.x, player.y - s.y); if (d < s.r && d < bd) { best = s; bd = d; } }
+  return best;
+}
+function resetGame() {
+  player.x = 290; player.y = 256; player.dir = 'down'; player.moving = false; player.phase = 0;
+  emerge = { t: 0 }; dlg = null; shakeX = 0; leverDone = false; gateOpen = 0; alarm = null; fumoOn = false; fumoSpawned = false; fumoMet = false; lightsDone = false; blackout = 0; tele = null; lightEvent = null; hatch = null; hatchOpen = 0; cadetOut = false; cadetDefeated = false; enc = null;
+}
+function advanceDialog() {
+  if (!dlg) return;
+  const L0 = dlg.lines[dlg.i], full = (typeof L0 === 'string' ? L0 : L0.t).length + 2;
+  if (dlg.t < full) { dlg.t = full; return; }
+  dlg.i++; dlg.t = 0;
+  if (dlg.i >= dlg.lines.length) { const cb = dlg.onDone; dlg = null; if (cb) cb(); }
+}
+addEventListener('keydown', e => {
+  if (mode !== 'game' || e.repeat || !['KeyZ', 'Enter', 'Space'].includes(e.code)) return;
+  e.preventDefault();
+  if (emerge) return;
+  if (dlg) { advanceDialog(); return; }
+  const s = nearestSpot();
+  if (s) openDialog(typeof s.lines === 'function' ? s.lines() : s.lines, s.onDone);
+});
+canvas.addEventListener('pointerdown', () => { if (mode === 'game' && !emerge && dlg) advanceDialog(); });
+
+function walkable(x, y) {
+  const inR = r => x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3];
+  return WALK.some(inR) && !BLOCK.some(inR) && !inDesk(x, y) && !inFountain(x, y);
+}
+function updateGame(dt) {
+  worldClock += dt;
+  if (boardsBroken) breakT += dt;
+  motes.forEach(m => {
+    m.x += m.vx * dt; m.y += m.vy * dt;
+    if (m.y > 440 || m.y < 30) { m.vy = -m.vy; }
+    if (m.x < 0 || m.x > WORLD_W) m.vx = -m.vx;
+  });
+  if (emerge) {
+    emerge.t += dt;
+    const t = emerge.t;
+    shakeX = t < 1.2 ? Math.round(Math.sin(t * 50) * 3 * (1 - t / 1.2)) : 0;
+    if (t < 0.8) { player.x = 290; player.y = 256; player.moving = false; }
+    else if (t < 3) {
+      const k = (t - 0.8) / 2.2;
+      player.y = 256 + k * 30; player.x = 290 + Math.sin(t * 6) * 3;
+      player.moving = true; player.phase += dt * 8; player.dir = 'down';
+    } else {
+      emerge = null; startMusic('ruins'); player.moving = false; player.phase = 0; player.x = 290; player.y = 286;
+      openDialog(['...Ох. Всё тело ломит.', 'Но коробки смягчили падение. Надо выбираться отсюда.']);
+    }
+    return;
+  }
+  if (alarm) {
+    alarm.t += dt; player.moving = false; player.phase = 0;
+    const k = Math.min(1, Math.max(0, (alarm.t - 2.8) / 3.2));
+    gateOpen = k * k * (3 - 2 * k);
+    if (alarm.t >= 9.2) {
+      alarm = null; gateOpen = 1; WALK[1][2] = 1650; WALK.push([1630, 190, 2410, 455]); startMusic('ruins');
+      BLOCK.push([1366, 352, 1390, 376], [1683, 338, 1862, 355], [2193, 348, 2372, 365], [1887, 404, 1925, 416], [2110, 394, 2150, 406]);
+      openDialog(['Сирена захлебнулась и умолкла.', 'Ворота КПП открыты. Путь вперёд свободен.']);
+    }
+    return;
+  }
+  if (trans) {
+    trans.t += dt; player.moving = false; player.phase = 0;
+    if (!trans.done && trans.t > 0.9) { trans.done = true; player.x = trans.x; player.y = trans.y; player.dir = trans.dir; }
+    if (trans.t > 1.8) { const after = trans.after; trans = null; after(); }
+    return;
+  }
+  if (cadetGo) {
+    const t = (cadetGo.t += dt);
+    player.moving = false; player.phase = 0;
+    if (t < 1.4) { const k = t / 1.4; cadetPos.x = 4591 + (4520 - 4591) * k; cadetPos.y = 152 - 22 * k; cadetPos.a = 1; }
+    else { const k = Math.min(1, (t - 1.4) / 1.6); cadetPos.x = 4520; cadetPos.y = 130 - 50 * k; cadetPos.a = 1 - Math.min(1, Math.max(0, (k - 0.2) / 0.6)); }
+    if (t >= 3.4) {
+      cadetGo = null; cadetWaits = false; cadetPos.a = 0; cadetHall = true;
+      openDialog(['Кадет LaS скрылся в темноте за гермодверью. Некоторое время слышны только его шаги, а потом — тишина.',
+        { n: 'Фумо', t: 'Ну что... пойдём за ним? Только осторожно.' }], () => startMusic('fumo'));
+    }
+    return;
+  }
+  if (doorL) {
+    const t = (doorL.t += dt), kind = doorL.kind;
+    player.moving = false; player.phase = 0;
+    if (t > 1.2 && !doorL.beep) { doorL.beep = true; sfx('beep'); }
+    if (t > 1.8 && !doorL.snd) { doorL.snd = true; sfx('hatch'); }
+    const k = Math.min(1, Math.max(0, (t - 1.8) / 2.4)); doorLOpen = k * k * (3 - 2 * k);
+    if (t > 5.2) {
+      doorL = null; doorLOpen = 1; doorLOpened = true; WALK.push([4488, 112, 4552, 150]);
+      if (kind === 'spare') {
+        openDialog(['Гермодверь открыта. За ней — непроглядная тьма.',
+          { n: 'Кадет LaS', t: 'Дальше я сам по себе. Командир не должен знать, что я тебя пропустил.' },
+          { n: 'Кадет LaS', t: 'И первым в этот проход войду я — вдруг там засада. Подожди здесь.' },
+          { n: 'Фумо', t: 'Береги себя, кадет!' },
+          'Кадет поправляет кепку и направляется к проёму.'], startCadetGo);
+      } else {
+        openDialog([{ n: 'Фумо', t: 'Готово! Ключ-карта сработала.' }, 'Гермодверь открыта. Впереди — тьма.', { n: 'Фумо', t: 'Пошли, пока она не закрылась!' }], () => startMusic('fumo'));
+      }
+    }
+    return;
+  }
+  if (tele) {
+    tele.t += dt; player.moving = false; player.phase = 0;
+    if (!tele.done && tele.t > 0.9) { tele.done = true; player.x = 2580; player.y = 330; player.dir = 'right'; }
+    if (tele.t > 1.8) { tele = null; startMusic('lab'); openDialog(['Ты оказываешься в другом коридоре. Стены выложены белой плиткой, пахнет хлоркой и пылью.']); }
+    return;
+  }
+  if (lightEvent) {
+    const t = (lightEvent.t += dt);
+    player.moving = false; player.phase = 0;
+    const pb = blackout;
+    blackout = t < 0.5 ? (Math.sin(t * 45) > 0 ? 1 : 0) : t < 2.7 ? 1 : t < 3.5 ? (Math.sin(t * 38) > -0.2 ? 0 : 1) : 0;
+    if (blackout !== pb && t - (lightEvent.lc || 0) > 0.06) { lightEvent.lc = t; sfx(blackout ? 'click_off' : 'click_on'); }
+    if (!lightEvent.pd && t >= 0.5) { lightEvent.pd = true; sfx('powerdown'); }
+    if (t > 3.0) fumoSpawned = true;
+    if (t >= 3.5) { lightEvent = null; blackout = 0; sfx('powerup'); }
+    return;
+  }
+  if (hatch) {
+    hatch.t += dt; player.moving = false; player.phase = 0;
+    const t = hatch.t;
+    if (t > 0.3 && !hatch.a) { hatch.a = true; sfx('frost'); }
+    if (t > 1.6 && !hatch.b) { hatch.b = true; sfx('hatch'); }
+    const k = Math.min(1, Math.max(0, (t - 1.8) / 2.0)); hatchOpen = k * k * (3 - 2 * k);
+    if (t > 4.4) {
+      hatch = null; hatchOpen = 1; cadetOut = true;
+      openDialog(['Из тёмного проёма выходит кадет LaS. В руках у него винтовка.',
+        { n: 'Кадет LaS', t: 'Стоять! TFB?.. Не с места!' },
+        { n: 'Фумо', t: 'Ой-ой... Ну всё, держись! Я буду подсказывать, что делать!' }], startEncounter);
+    }
+    return;
+  }
+  if (enc) { enc.t += dt; player.moving = false; player.phase = 0; if (enc.t > 1.6) { enc = null; startBattle(); } return; }
+  if (dlg) {
+    const L = dlg.lines[dlg.i], txt = typeof L === 'string' ? L : L.t, voice = typeof L !== 'string' && L.n === 'Фумо';
+    const a = Math.floor(dlg.t);
+    dlg.t += dt * 38;
+    const b = Math.min(Math.floor(dlg.t), txt.length);
+    if (voice) for (let k = a; k < b; k++) voiceBlip(txt[k]);
+    player.moving = false; player.phase = 0; return;
+  }
+  if (!lMeet && player.x > 4450 && player.y < 340) {
+    lMeet = true; player.moving = false; player.phase = 0;
+    openDialog(cadetWaits
+      ? ['Коридор упирается в массивную гермодверь. У считывателя стоит знакомая фигура.',
+         { n: 'Кадет LaS', t: 'Ты всё-таки дошёл... Я ждал тебя.' },
+         { n: 'Кадет LaS', t: 'Эта дверь открывается только по ключ-карте. Моя при мне.' },
+         'Кадет прикладывает карту к считывателю.']
+      : ['Коридор упирается в массивную гермодверь. Считыватель мигает красным и требует ключ-карту.',
+         { n: 'Фумо', t: 'Заперто... Погоди! У меня же есть карта — та, что выпала из праха!' },
+         'Фумо слетает с твоего плеча к считывателю.'],
+      () => startDoorL(cadetWaits ? 'spare' : 'kill'));
+    return;
+  }
+  if (doorLOpened && !hallEntered && player.x > 4480 && player.x < 4560 && player.y < 138) { hallEntered = true; startHall(); return; }
+  if (!lightsDone && player.x > 2860 && player.x < 3600) { lightsDone = true; lightEvent = { t: 0 }; stopMusic(0.01); sfx('click_off'); player.moving = false; player.phase = 0; return; }
+  if (fumoSpawned && !fumoMet && player.x > 3010) {
+    fumoMet = true; player.moving = false; player.phase = 0;
+    openDialog([
+      { n: 'Фумо', t: '...Э? Подожди-подожди. Ты кто такой? Как ты вообще сюда попал?' },
+      'Ты молча киваешь наверх — туда, где осталась шахта лифта.',
+      { n: 'Фумо', t: 'Через шахту?! И живой остался?.. Ну ты даёшь.' },
+      { n: 'Фумо', t: 'Слушай, на тебе форма TFB. Тебе надо быть осторожнее.' },
+      { n: 'Фумо', t: 'TFB-шникам тут не рады. Совсем.' },
+      { n: 'Фумо', t: 'Если тебя заметят — ничего хорошего не жди. Лучше держись рядом со мной.' },
+      'Фумо смотрит на тебя снизу вверх. Её можно взять на плечо — подойди и нажми Z.'
+    ], () => startMusic('fumo'));
+    return;
+  }
+  if (!hallSeen && player.x > 1780) {
+    hallSeen = true; player.moving = false; player.phase = 0;
+    openDialog(['Огромный полукруглый ресепшен. Неоновые лампы разбиты и мерцают.', 'На стойке — скелет в каске и жилете со светоотражателями. Похоже, это был техник.', 'Слева — дверь, залитая бетоном. Справа — дверь, заколоченная досками.']);
+    return;
+  }
+  if (boardsBroken && !boardsMsg && breakT > 1.6) {
+    boardsMsg = true; player.moving = false; player.phase = 0;
+    openDialog(['Доски разлетелись. За дверью непроглядная тьма.', 'Ты делаешь шаг вперёд — и пол будто уходит из-под ног...'], startTeleport);
+    return;
+  }
+  let dx = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+  let dy = (keys.down ? 1 : 0) - (keys.up ? 1 : 0);
+  player.moving = dx !== 0 || dy !== 0;
+  if (player.moving) {
+    const len = Math.hypot(dx, dy);
+    const nx = player.x + dx / len * SPEED * dt, ny = player.y + dy / len * SPEED * dt;
+    if (walkable(nx, player.y)) player.x = nx;
+    if (walkable(player.x, ny)) player.y = ny;
+    player.phase += dt * 11;
+    if (dy > 0) player.dir = 'down'; else if (dy < 0) player.dir = 'up';
+    else if (dx > 0) player.dir = 'right'; else if (dx < 0) player.dir = 'left';
+  } else player.phase = 0;
+}
+
+const dk = document.createElement('canvas'); dk.width = 640; dk.height = 480;
+const dg = dk.getContext('2d');
+function lighting(camX) {
+  const flick = 0.75 + 0.25 * Math.sin(worldClock * 17) * Math.sin(worldClock * 5.3);
+  dg.globalCompositeOperation = 'source-over'; dg.clearRect(0, 0, 640, 480);
+  dg.fillStyle = 'rgba(3,2,8,' + (0.88 + 0.115 * blackout) + ')'; dg.fillRect(0, 0, 640, 480);
+  dg.globalCompositeOperation = 'destination-out';
+  const hole = (x, y, r, a) => {
+    const gr = dg.createRadialGradient(x, y, r * 0.1, x, y, r);
+    gr.addColorStop(0, 'rgba(0,0,0,' + a + ')'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    dg.fillStyle = gr; dg.beginPath(); dg.arc(x, y, r, 0, 7); dg.fill();
+  };
+  hole(player.x - camX, player.y - 40, 175 * (1 - 0.7 * blackout), 0.92);
+  const cone = dg.createLinearGradient(0, 24, 0, 280);
+  cone.addColorStop(0, 'rgba(0,0,0,0.85)'); cone.addColorStop(1, 'rgba(0,0,0,0.3)');
+  dg.fillStyle = cone; dg.beginPath();
+  dg.moveTo(232 - camX, 24); dg.lineTo(348 - camX, 24); dg.lineTo(430 - camX, 280); dg.lineTo(150 - camX, 280); dg.closePath(); dg.fill();
+  [700, 900, 1100, 1300].forEach((x, i) => { if (Math.sin(worldClock * (3 + i) + i * 5) > (i % 2 ? 0.3 : -0.5)) hole(x - camX, 110, 120, 0.55); });
+  LAMPS2.forEach((x, i) => { if (lamp2On(i)) hole(x - camX, 110, 150, 0.6); });
+  LAMPS3.forEach((x, i) => { if (lamp3On(i)) hole(x - camX, 110, 130, 0.4); });
+  hole(5300 - camX, 190, 260, 0.9); hole(5300 - camX, 330, 200, 0.45); hole(5780 - camX, 70, 160, 0.45);
+  { const nl = neonLevel(); hole(2040 - camX, 120, 240, 0.5 * nl + 0.12); hole(2040 - camX, 300, 180, 0.35 * nl); }
+  if (alarm) { const lv = alarmLevel(); BEACONS.forEach((x, i) => hole(x - camX, 70, 150, 0.7 * lv * (0.5 + 0.5 * Math.sin(alarm.t * 7 + i)))); }
+  dg.globalCompositeOperation = 'source-over';
+  ctx.drawImage(dk, 0, 0);
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.fillStyle = 'rgba(255,235,170,0.06)';
+  ctx.beginPath(); ctx.moveTo(232 - camX, 24); ctx.lineTo(348 - camX, 24); ctx.lineTo(430 - camX, 280); ctx.lineTo(150 - camX, 280); ctx.closePath(); ctx.fill();
+  const nl2 = neonLevel();
+  const rg = ctx.createRadialGradient(2040 - camX, 140, 5, 2040 - camX, 140, 260);
+  rg.addColorStop(0, 'rgba(255,90,200,' + 0.16 * nl2 + ')'); rg.addColorStop(0.5, 'rgba(80,220,240,' + 0.08 * nl2 + ')'); rg.addColorStop(1, 'rgba(80,220,240,0)');
+  ctx.fillStyle = rg; ctx.fillRect(0, 0, 640, 480);
+  ctx.globalCompositeOperation = 'source-over';
+}
+function wrapText(text, maxW) {
+  const out = []; let cur = '';
+  for (const w of text.split(' ')) {
+    const t = cur ? cur + ' ' + w : w;
+    if (ctx.measureText(t).width > maxW && cur) { out.push(cur); cur = w; } else cur = t;
+  }
+  out.push(cur);
+  return out;
+}
+function drawDialog() {
+  if (!dlg) return;
+  ctx.fillStyle = '#000'; ctx.fillRect(40, 340, 560, 120);
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 4; ctx.strokeRect(42, 342, 556, 116);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 22px "Courier New", monospace'; ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+  const L = dlg.lines[dlg.i], who = typeof L === 'string' ? '' : L.n, txt = typeof L === 'string' ? L : L.t;
+  let n = Math.floor(dlg.t), y0 = 360;
+  if (who) {
+    ctx.fillStyle = '#8fe3ec'; ctx.font = 'bold 16px "Courier New", monospace'; ctx.fillText(who, 64, 348);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 22px "Courier New", monospace'; y0 = 372;
+  }
+  wrapText((who ? '' : '* ') + txt, 500).forEach((ln, k) => {
+    ctx.fillText(ln.slice(0, Math.max(0, n)), 64, y0 + k * 30);
+    n -= ln.length + 1;
+  });
+}
+function drawGame() {
+  let camX = Math.max(0, Math.min(WORLD_W - 640, Math.round(player.x - 320)));
+  if (alarm) {
+    const t = alarm.t, w = Math.min(1, Math.max(0, t - 1.2)) * (1 - Math.min(1, Math.max(0, (t - 7.2) / 1.3)));
+    camX = Math.round(camX + (920 - camX) * w);
+    if (t > 2.8 && t < 6.2) camX += Math.round(Math.sin(t * 55) * 2);
+    camX = Math.max(0, Math.min(WORLD_W - 640, camX));
+  }
+  if (boardsBroken && breakT < 0.6) camX = Math.max(0, Math.min(WORLD_W - 640, camX + Math.round(Math.sin(breakT * 60) * 3 * (1 - breakT / 0.6))));
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 640, 480);
+  ctx.save(); ctx.translate(-camX, 0);
+  ctx.drawImage(bg, camX, 0, 640, 480, camX, 0, 640, 480);
+  [700, 900, 1100, 1300].forEach((x, i) => {
+    if (Math.sin(worldClock * (3 + i) + i * 5) > (i % 2 ? 0.3 : -0.5)) { ctx.fillStyle = '#e8e0b0'; ctx.fillRect(x - 14, 8, 28, 6); }
+  });
+  LAMPS2.forEach((x, i) => { if (lamp2On(i)) { ctx.fillStyle = '#dfe8ee'; ctx.fillRect(x - 34, 16, 68, 6); } });
+  const list = OBJECTS.map(o => ({ y: o.y, f: () => o.draw(ctx) }));
+  list.push({ y: player.y, f: drawPlayer });
+  if (fumoOn && !hatch && !(doorL && doorL.kind === 'kill')) list.push({ y: player.y - 0.5, f: drawFumoCompanion });
+  if (hatch) list.push({ y: 400, f: drawFumoHatch });
+  if (doorL && doorL.kind === 'kill') list.push({ y: 400, f: drawFumoDoorL });
+  list.sort((a, b) => a.y - b.y);
+  list.forEach(o => o.f());
+  motes.forEach(m => { ctx.fillStyle = 'rgba(205,200,220,' + m.a * (0.6 + 0.4 * Math.sin(worldClock * 2 + m.x)) + ')'; ctx.fillRect(Math.round(m.x), Math.round(m.y), 2, 2); });
+  ctx.restore();
+  lighting(camX);
+  drawAlarm(camX);
+  drawLRed(camX);
+  drawGrandGlow(camX);
+  if (haveCrowbar) {
+    ctx.fillStyle = '#7a7a84'; ctx.fillRect(14, 22, 40, 5); ctx.fillRect(48, 14, 5, 13);
+    ctx.fillStyle = '#a03030'; ctx.fillRect(14, 22, 8, 5);
+    ctx.fillStyle = '#ddd'; ctx.font = '14px "Courier New", monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText('ЛОМ', 62, 28);
+  }
+  if (haveCard) {
+    ctx.fillStyle = '#e8eef2'; ctx.fillRect(14, 44, 24, 15); ctx.fillStyle = '#3a6ad0'; ctx.fillRect(14, 48, 24, 4); ctx.fillStyle = '#c8a020'; ctx.fillRect(18, 54, 6, 4);
+    ctx.fillStyle = '#ddd'; ctx.font = '14px "Courier New", monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText('КЛЮЧ-КАРТА', 46, 56);
+  }
+  if (!dlg && !emerge && !alarm && nearestSpot()) {
+    ctx.fillStyle = '#aaa'; ctx.font = '14px "Courier New", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText('Z — осмотреть', 320, 468); ctx.textAlign = 'left';
+  }
+  if (enc) {
+    const e = enc.t;
+    if (e < 1.0 && Math.floor(e * 10) % 2 === 0) { ctx.fillStyle = 'rgba(0,0,0,0.85)'; ctx.fillRect(0, 0, 640, 480); }
+    const hx = player.x - camX, hy = player.y - 70, k = Math.min(1, Math.max(0, (e - 1.0) / 0.6));
+    drawHeart(hx + (200 - hx) * k, hy + (444 - hy) * k, 3, '#f00');
+  }
+  if (tele) {
+    const a = tele.t < 0.9 ? tele.t / 0.9 : Math.max(0, 1 - (tele.t - 0.9) / 0.9);
+    ctx.fillStyle = 'rgba(0,0,0,' + a + ')'; ctx.fillRect(0, 0, 640, 480);
+  }
+  if (trans) {
+    const a = trans.t < 0.9 ? trans.t / 0.9 : Math.max(0, 1 - (trans.t - 0.9) / 0.9);
+    ctx.fillStyle = 'rgba(0,0,0,' + a + ')'; ctx.fillRect(0, 0, 640, 480);
+  }
+  drawDialog();
+}
+
+// ===================== Г-образный коридор и гермодверь на ключ-карту =====================
+let battleRes = '', haveCard = false, cadetWaits = false, lMeet = false, doorL = null, doorLOpen = 0, doorLOpened = false, trans = null;
+const LAMPS3 = [3900, 4100, 4300, 4440];
+WALK.push([3770, 246, 4610, 396], [4430, 150, 4610, 246]);
+function lamp3On(i) { return Math.sin(worldClock * (2.5 + i * 0.6) + i * 4) > -0.6; }
+function startTrans(x, y, dir, after) {
+  trans = { t: 0, done: false, x: x || 3810, y: y || 340, dir: dir || 'right',
+    after: after || (() => { startMusic('lab'); openDialog(['Узкий коридор тянется вперёд и резко сворачивает.']); }) };
+  sfx('teleport'); stopMusic(0.2);
+}
+function startDoorL(kind) { doorL = { t: 0, kind }; stopMusic(0.2); }
+
+(function buildL() {
+  const g = bg.getContext('2d');
+  const X0 = 3760;
+  const tile = (x0, y0, x1, y1) => {
+    for (let ty = y0; ty < y1; ty += 40) for (let tx = x0; tx < x1; tx += 40) {
+      g.fillStyle = (Math.floor((tx - X0) / 40) + Math.floor((ty - 120) / 40)) % 2 ? '#26242c' : '#221f28'; g.fillRect(tx, ty, 40, 40);
+      g.fillStyle = '#15131a'; g.fillRect(tx, ty, 40, 2); g.fillRect(tx, ty, 2, 40);
+    }
+  };
+  const wall = (x0, y0, x1, y1) => {
+    g.fillStyle = '#2c2a33'; g.fillRect(x0, y0, x1 - x0, y1 - y0);
+    g.fillStyle = '#363440'; g.fillRect(x0, y1 - 112, x1 - x0, 98);
+    g.fillStyle = '#25232c'; for (let x = x0; x < x1; x += 32) g.fillRect(x, y1 - 112, 2, 98);
+    g.fillStyle = '#4a4858'; g.fillRect(x0, y1 - 118, x1 - x0, 8);
+    g.fillStyle = '#1a1920'; g.fillRect(x0, y1 - 14, x1 - x0, 14);
+    g.fillStyle = '#16151b'; g.fillRect(x0, y0, x1 - x0, 18);
+  };
+  tile(X0, 232, 4620, 400); tile(4420, 120, 4620, 232);
+  wall(X0, 0, 4420, 232); wall(4420, 0, 4620, 120);
+  g.fillStyle = '#14131a'; g.fillRect(X0, 400, 860, 80); g.fillStyle = '#2c2a33'; g.fillRect(X0, 400, 860, 8);
+  g.fillStyle = '#14131a'; g.fillRect(4620, 0, 100, 480); g.fillStyle = '#2c2a33'; g.fillRect(4620, 0, 5, 480);
+  g.fillStyle = '#0b0a10'; g.fillRect(3756, 0, 6, 480); g.fillRect(4414, 0, 8, 232);
+  pipe(g, X0 + 10, 4408, 44);
+  hazardSign(g, 3990, 140); hazardSign(g, 4250, 140);
+  [3900, 4100, 4300].forEach(x => { g.fillStyle = '#4a4858'; g.fillRect(x - 30, 14, 60, 10); g.fillStyle = '#20202a'; g.fillRect(x - 24, 16, 48, 6); });
+  LAMPS3.forEach(x => { g.fillStyle = '#3a1414'; g.fillRect(x - 13, 20, 26, 20); g.fillStyle = '#2a0e0e'; g.fillRect(x - 13, 38, 26, 4); });
+  g.fillStyle = '#4a4858'; g.fillRect(3768, 108, 76, 124); g.fillStyle = '#05070a'; g.fillRect(3774, 114, 64, 118);          // люк, из которого мы пришли
+  for (let y = 114; y < 232; y += 24) { g.fillStyle = (y / 24) % 2 ? '#6a5a2a' : '#14131a'; g.fillRect(3768, y, 6, 12); }
+  for (let x = X0 + 60; x < 4410; x += 32) { g.fillStyle = '#6a5a2a'; g.fillRect(x, 318, 20, 6); }              // жёлтая линия
+  for (let y = 150; y < 232; y += 28) { g.fillStyle = '#6a5a2a'; g.fillRect(4516, y, 6, 18); }
+  // гермодверь: рама, ниша и считыватель
+  g.fillStyle = '#4a4858'; g.fillRect(4470, 8, 100, 112);
+  g.fillStyle = '#14131a'; g.fillRect(4478, 18, 84, 102);
+  for (let x = 4470; x < 4570; x += 16) { g.fillStyle = '#6a5a2a'; g.fillRect(x, 8, 8, 6); }
+  g.fillStyle = '#2a2832'; g.fillRect(4578, 20, 26, 38);
+  g.fillStyle = '#0a1014'; g.fillRect(4582, 24, 18, 10); g.fillStyle = '#14131a'; g.fillRect(4582, 40, 18, 4);
+  [[3880, 300, 22, 1, 1], [4010, 350, 24, 1, -1], [4200, 290, 20, -1, 1], [4330, 340, 22, 1, 1], [4500, 200, 18, 1, 1], [4000, 70, 16, 1, 1], [4260, 90, 16, -1, 1]]
+    .forEach(c => crack(g, c[0], c[1], c[2], c[3], c[4]));
+  for (let i = 0; i < 60; i++) {
+    const x = X0 + 40 + Math.floor(rnd() * 800 / 3) * 3, y = 240 + Math.floor(rnd() * 150 / 3) * 3;
+    g.fillStyle = ['#3a3844', '#4a4858', '#6a6878', '#1a1920'][Math.floor(rnd() * 4)];
+    g.fillRect(x, y, 3 + Math.floor(rnd() * 3) * 3, 3 + Math.floor(rnd() * 2) * 3);
+  }
+  g.fillStyle = 'rgba(110,30,30,0.35)';                                                                          // тёмные пятна
+  g.fillRect(4180, 330, 42, 12); g.fillRect(4192, 342, 26, 8); g.fillRect(4510, 200, 30, 10);
+})();
+OBJECTS.push({ y: 10, draw: g => LAMPS3.forEach((x, i) => { g.fillStyle = lamp3On(i) ? '#e03030' : '#601818'; g.fillRect(x - 9, 24, 18, 10); }) });
+OBJECTS.push({ y: 121, draw: g => {                                                         // створка гермодвери и лампа считывателя
+  if (doorLOpen > 0) { g.fillStyle = '#05070a'; g.fillRect(4478, 18, 84, 102); }
+  const h = Math.round(102 * (1 - doorLOpen) / 3) * 3;
+  if (h > 0) {
+    g.fillStyle = '#2a2832'; g.fillRect(4478, 18, 84, h);
+    for (let y = 22; y < 18 + h; y += 24) { g.fillStyle = ((y - 22) / 24) % 2 ? '#6a5a2a' : '#14131a'; g.fillRect(4478, y, 84, Math.min(10, 18 + h - y)); }
+    if (h > 60) { g.fillStyle = '#8a9aa4'; g.fillRect(4509, 54, 22, 22); g.fillStyle = '#14131a'; g.fillRect(4518, 54, 4, 22); g.fillRect(4509, 63, 22, 4); }
+  }
+  g.fillStyle = doorLOpen > 0.01 ? '#30d060' : (Math.sin(worldClock * 6) > 0 ? '#e03030' : '#601818'); g.fillRect(4586, 48, 10, 5);
+  if (doorL && doorL.kind === 'spare' && doorL.t > 0.3 && doorL.t < 1.1) { g.fillStyle = '#e8eef2'; g.fillRect(4584, 30 + Math.round((doorL.t - 0.3) * 14), 14, 8); }
+} });
+const cadetPos = { x: 4591, y: 152, a: 1 };
+let cadetGo = null;
+function startCadetGo() { cadetGo = { t: 0 }; }
+OBJECTS.push({ get y() { return cadetPos.y < 122 ? 122 : cadetPos.y; }, draw: g => {      // кадет ждёт у считывателя, потом первым уходит в проём
+  if (!cadetWaits || cadetPos.a <= 0.01) return;
+  g.globalAlpha = cadetPos.a;
+  g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(Math.round(cadetPos.x) - 27, Math.round(cadetPos.y) - 3, 54, 4);
+  drawRig(cadetRig, Math.round(cadetPos.x), Math.round(cadetPos.y), 3, cadetLPose());
+  g.globalAlpha = 1;
+} });
+function drawFumoDoorL() {
+  const t = doorL.t, sx = player.x + 26, sy = player.y - 46, tx = 4585, ty = 84;
+  let k = Math.min(1, t / 1.0); if (t > 4.4) k = Math.max(0, 1 - (t - 4.4) / 0.8);
+  drawFumoAt(ctx, sx + (tx - sx) * k, sy + (ty - sy) * k + Math.round(Math.sin(t * 6) * 2), 3);
+}
+function drawLRed(camX) {
+  ctx.globalCompositeOperation = 'lighter';
+  LAMPS3.forEach((x, i) => {
+    if (!lamp3On(i) || Math.abs(x - camX - 320) > 480) return;
+    const gr = ctx.createRadialGradient(x - camX, 40, 4, x - camX, 40, 130);
+    gr.addColorStop(0, 'rgba(200,30,30,0.22)'); gr.addColorStop(1, 'rgba(200,30,30,0)');
+    ctx.fillStyle = gr; ctx.fillRect(x - camX - 130, 0, 260, 260);
+  });
+  ctx.globalCompositeOperation = 'source-over';
+}
+SPOTS.push({ x: 4520, y: 168, r: 85,
+  lines: () => doorLOpened ? ['Гермодверь открыта. За ней — тьма. Можно войти.']
+    : haveCard ? ['Гермодверь заперта. Считыватель мигает красным и просит ключ-карту.', { n: 'Фумо', t: 'Не торопись, я сейчас!' }]
+    : ['Гермодверь заперта. Считыватель мигает красным и просит ключ-карту.'] });
+
+// ===================== БОЛЬШОЙ ХОЛЛ: фонтан, золотая статуя, 4 бетонных прохода, дверь на 4 ключа =====================
+const HX0 = 4780, HX1 = 5900, FCX = 5300;
+let hallEntered = false, cadetHall = false;
+WALK.push([4800, 190, 5870, 455]);
+TRACKS.hall = { bpm: 70, lead: 'triangle', leadVol: 0.09, bars: [
+  { bass: 45, arp: [57, 60, 64], mel: [69, null, null, 72, null, null, 76, null] },
+  { bass: 41, arp: [53, 57, 60], mel: [72, null, null, 69, null, null, 65, null] },
+  { bass: 48, arp: [55, 60, 64], mel: [72, null, 76, null, 79, null, 76, null] },
+  { bass: 40, arp: [56, 59, 64], mel: [71, null, 68, null, 64, null, null, null] }
+] };
+function inFountain(x, y) { const u = (x - FCX) / 138, v = (y - 322) / 46; return u * u + v * v < 1; }
+
+// ---- кадет из отдельных частей (цветной): простой, но живой набор движений ----
+function buildRigC(rows, lk, rk) {
+  const body = rows.map((r, i) => i < 10 ? r : '....' + r.slice(4, 14) + '....');
+  return { body: toCanvas(body), armL: toCanvas(rows.slice(10).map(r => r.slice(1, 4))), armR: toCanvas(rows.slice(10).map(r => r.slice(14, 17))), legL: legImg[lk], legR: legImg[rk] };
+}
+const cadetRig = buildRigC([...CAD_HEAD, ...LAS_TORSO], 'lasFront', 'lasFront');
+function cadetIdlePose(c) { return { body: { dx: Math.sin(c * 0.7) * 0.3, dy: Math.sin(c * 2.2) * 0.35 }, rot: Math.sin(c * 0.9) * 0.025, armL: { ang: Math.sin(c * 2.2) * 0.04 }, armR: { ang: -Math.sin(c * 2.2) * 0.04 } }; }
+function cadetLPose() {
+  if (cadetGo) return walkPose(cadetGo.t * 10);
+  const P = cadetIdlePose(worldClock);
+  if (doorL && doorL.kind === 'spare' && doorL.t > 0.2 && doorL.t < 1.4) {          // тянется картой к считывателю
+    const k = Math.sin(Math.PI * Math.min(1, (doorL.t - 0.2) / 1.2));
+    P.armR = { ang: -2.5 * k, dy: -k }; P.rot = 0.05 * k;
+  }
+  return P;
+}
+function cadetBattlePose(b) {
+  const c = b.t;
+  if (b.st === 'leave') return walkPose(b.t * 10);
+  const P = { body: { dx: 0, dy: Math.sin(c * 2.2) * 0.35 }, rot: 0 };
+  if (spareable() && b.st !== 'dodge') {                                              // сдаётся: руки вверх
+    P.armL = { ang: 2.1 + Math.sin(c * 5) * 0.08, dy: 0 }; P.armR = { ang: -2.1 - Math.sin(c * 5 + 1) * 0.08, dy: 0 };
+  } else if (b.mercy >= 1) P.body.dx = Math.sin(c * 30) * 0.25;                      // нервно дрожит
+  return P;
+}
+
+// ---- декорации холла (фон) ----
+(function buildGrand() {
+  const g = bg.getContext('2d');
+  for (let ty = 140; ty < 480; ty += 40) for (let tx = HX0; tx < HX1; tx += 40) {
+    g.fillStyle = (Math.floor((tx - HX0) / 40) + Math.floor((ty - 140) / 40)) % 2 ? '#2e2e38' : '#262630'; g.fillRect(tx, ty, 40, 40);
+    g.fillStyle = '#16161c'; g.fillRect(tx, ty, 40, 2); g.fillRect(tx, ty, 2, 40);
+  }
+  wallPanel(g, HX0, 0, HX1, 140);
+  g.fillStyle = '#0b0a10'; g.fillRect(HX0 - 6, 0, 30, 480); g.fillRect(HX1 - 24, 0, 60, 480);
+  [4950, 5075, 5205, 5380, 5495, 5625].forEach(x => {                 // пилястры
+    g.fillStyle = '#454558'; g.fillRect(x, 10, 24, 130); g.fillStyle = '#5a5a70'; g.fillRect(x, 10, 4, 130);
+    g.fillStyle = '#a88418'; g.fillRect(x - 3, 10, 30, 8); g.fillStyle = '#34343f'; g.fillRect(x - 3, 126, 30, 14);
+  });
+  pipe(g, 4810, 4940, 30); pipe(g, 5660, 5870, 30);
+  g.fillStyle = '#4a4858'; g.fillRect(4824, 26, 94, 114); g.fillStyle = '#05070a'; g.fillRect(4832, 34, 78, 106);   // гермодверь, через которую пришли
+  for (let y = 34; y < 140; y += 24) { g.fillStyle = (y / 24) % 2 ? '#6a5a2a' : '#14131a'; g.fillRect(4824, y, 8, 12); }
+  g.fillStyle = '#30d060'; g.fillRect(4924, 60, 8, 8);
+  concreteDoor(g, 4990); concreteDoor(g, 5120); concreteDoor(g, 5410); concreteDoor(g, 5540);                   // залитые бетоном проходы
+  // исполинская гермодверь на 4 ключа
+  g.fillStyle = '#4a4858'; g.fillRect(5694, 4, 172, 136); g.fillStyle = '#2a2832'; g.fillRect(5704, 12, 152, 128);
+  for (let x = 5704; x < 5856; x += 24) { g.fillStyle = (x / 24) % 2 ? '#6a5a2a' : '#14131a'; g.fillRect(x, 12, 12, 8); }
+  g.fillStyle = '#8a9aa4'; g.fillRect(5760, 56, 40, 40); g.fillStyle = '#14131a'; g.fillRect(5778, 56, 4, 40); g.fillRect(5760, 74, 40, 4);
+  [[5712, 30], [5826, 30], [5712, 92], [5826, 92]].forEach(p => {
+    g.fillStyle = '#6a6878'; g.fillRect(p[0] - 2, p[1] - 2, 26, 30); g.fillStyle = '#14131a'; g.fillRect(p[0], p[1], 22, 26);
+    g.fillStyle = '#8a9aa4'; g.fillRect(p[0] + 8, p[1] + 8, 6, 6); g.fillRect(p[0] + 10, p[1] + 14, 2, 8);
+  });
+  g.fillStyle = '#3a1a22'; g.fillRect(4860, 372, 860, 44);                                       // потёртая ковровая дорожка
+  g.fillStyle = '#a88418'; g.fillRect(4860, 372, 860, 3); g.fillRect(4860, 413, 860, 3);
+  g.fillStyle = '#2e2e38'; g.fillRect(5000, 380, 40, 12); g.fillRect(5400, 396, 30, 10); g.fillRect(5600, 384, 50, 8);
+  [[4900, 230, 20, 1, 1], [5180, 430, 22, -1, -1], [5460, 250, 24, 1, 1], [5700, 420, 20, -1, 1], [5040, 70, 14, 1, 1], [5580, 80, 14, -1, 1]]
+    .forEach(c => crack(g, c[0], c[1], c[2], c[3], c[4]));
+  for (let i = 0; i < 60; i++) {
+    const x = HX0 + 40 + Math.floor(rnd() * 1040 / 3) * 3, y = 160 + Math.floor(rnd() * 300 / 3) * 3;
+    g.fillStyle = ['#3a3a48', '#4a4a5a', '#6a6a7a', '#1a1a20'][Math.floor(rnd() * 4)];
+    g.fillRect(x, y, 3 + Math.floor(rnd() * 3) * 3, 3 + Math.floor(rnd() * 2) * 3);
+  }
+})();
+
+// фонтан и золотая статуя
+OBJECTS.push({ y: 368, draw: g => {
+  const cx = FCX, t = worldClock;
+  const ell = (cy, rx, ry, col) => { for (let y = -ry; y <= ry; y += 3) { const hw = Math.round(rx * Math.sqrt(Math.max(0, 1 - (y / ry) * (y / ry))) / 3) * 3; g.fillStyle = col; g.fillRect(cx - hw, cy + y, hw * 2, 3); } };
+  ell(304, 132, 40, '#8a8a98'); ell(306, 118, 32, '#16313a');
+  g.fillStyle = '#2a5560';
+  for (let k = 0; k < 8; k++) {
+    const wx = cx - 96 + ((k * 31 + t * 12) % 192), wy = 306 + ((k * 13) % 40) - 18;
+    if (((wx - cx) / 108) ** 2 + ((wy - 306) / 28) ** 2 < 1) g.fillRect(Math.round(wx), wy, 14, 2);
+  }
+  for (let x = cx - 132; x < cx + 132; x += 3) {                                                  // передняя стенка чаши
+    const u = (x + 1.5 - cx) / 132, yb = Math.round(304 + 40 * Math.sqrt(Math.max(0, 1 - u * u)));
+    g.fillStyle = '#6a6a78'; g.fillRect(x, yb, 3, 26); g.fillStyle = '#4a4a56'; g.fillRect(x, yb + 20, 3, 6); g.fillStyle = '#a0a0b0'; g.fillRect(x, yb - 1, 3, 2);
+  }
+  g.fillStyle = '#5a5a68'; g.fillRect(cx - 62, 246, 124, 58); g.fillStyle = '#8a8a98'; g.fillRect(cx - 68, 240, 136, 8); g.fillStyle = '#6a6a78'; g.fillRect(cx - 68, 300, 136, 10);
+  g.fillStyle = '#3a3020'; g.fillRect(cx - 54, 256, 108, 38); g.fillStyle = '#a88418'; g.fillRect(cx - 54, 256, 108, 2); g.fillRect(cx - 54, 292, 108, 2);
+  g.font = 'bold 7px "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#e8c850';
+  g.fillText('ВЕЛИКОМУ И НЕПОВТОРИМОМУ', cx, 266); g.fillText('КОМАНДИРУ ЛаС', cx, 276); g.fillText('ДМИТРИЮ', cx, 286); g.textAlign = 'left';
+  g.fillStyle = '#6a9aa8';                                                                        // струйки по углам постамента
+  [cx - 56, cx - 28, cx + 28, cx + 56].forEach((x, j) => { for (let k = 0; k < 3; k++) g.fillRect(x, 300 + ((t * 50 + k * 9 + j * 5) % 22), 2, 5); });
+  const G1 = '#e8c040', G2 = '#c89a20', G3 = '#8a6a10', GH = '#fff2a0';                           // золотая статуя
+  g.fillStyle = G3; g.fillRect(cx - 20, 228, 16, 12); g.fillRect(cx + 4, 228, 16, 12);
+  g.fillStyle = G1; g.fillRect(cx - 18, 196, 14, 34); g.fillRect(cx + 4, 196, 14, 34);
+  g.fillStyle = G2; g.fillRect(cx + 12, 196, 6, 34);
+  g.fillStyle = G1; g.fillRect(cx - 26, 150, 52, 50); g.fillStyle = G3; g.fillRect(cx - 26, 190, 52, 6);
+  g.fillStyle = G2; g.fillRect(cx + 14, 150, 12, 40); g.fillRect(cx - 34, 150, 14, 8); g.fillRect(cx + 20, 150, 14, 8);
+  g.fillStyle = G3; g.fillRect(cx - 4, 160, 3, 3); g.fillRect(cx - 4, 172, 3, 3); g.fillRect(cx - 4, 184, 3, 3);
+  g.fillStyle = G2; g.fillRect(cx - 34, 156, 10, 40); g.fillStyle = G1; g.fillRect(cx - 34, 196, 10, 10);
+  g.fillStyle = G1; g.fillRect(cx + 26, 104, 10, 50); g.fillRect(cx + 24, 92, 14, 14);            // вскинутый кулак
+  g.fillStyle = G1; g.fillRect(cx - 12, 126, 24, 24); g.fillStyle = G3; g.fillRect(cx - 8, 134, 4, 4); g.fillRect(cx + 4, 134, 4, 4); g.fillRect(cx - 4, 144, 8, 2);
+  g.fillStyle = G2; g.fillRect(cx - 16, 116, 32, 10); g.fillStyle = G3; g.fillRect(cx - 18, 124, 36, 5);
+  g.fillStyle = GH; g.fillRect(cx - 26, 150, 3, 40); g.fillRect(cx - 18, 196, 3, 30); g.fillRect(cx - 12, 126, 3, 22); g.fillRect(cx - 16, 116, 32, 2);
+  const pts = [[cx - 16, 160], [cx + 8, 190], [cx + 30, 100], [cx - 6, 130]], sp = pts[Math.floor(t * 2) % 4];
+  g.fillStyle = '#fff'; g.fillRect(sp[0] - 4, sp[1] - 1, 9, 3); g.fillRect(sp[0] - 1, sp[1] - 4, 3, 9);
+} });
+OBJECTS.push({ y: 141, draw: g => {                                                              // красные лампы на замках большой двери
+  const on = 0.5 + 0.5 * Math.sin(worldClock * 3);
+  [[5723, 24], [5837, 24], [5723, 86], [5837, 86]].forEach(p => { g.fillStyle = on > 0.4 ? '#e03030' : '#701818'; g.fillRect(p[0], p[1], 8, 4); });
+} });
+OBJECTS.push({ y: 330, draw: g => {                                                              // кадет в холле
+  if (!cadetHall) return;
+  const c = worldClock, ph = c % 7, P = cadetIdlePose(c);
+  if (ph > 5.3) { const k = Math.sin(Math.PI * (ph - 5.3) / 1.7); P.armR = { ang: -2.7 * k, dy: -k }; }   // салютует статуе
+  g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(4948, 327, 54, 4);
+  drawRig(cadetRig, 4975, 330, 3, P);
+} });
+function drawGrandGlow(camX) {
+  if (camX < 4300) return;
+  ctx.globalCompositeOperation = 'lighter';
+  let gr = ctx.createRadialGradient(FCX - camX, 190, 6, FCX - camX, 190, 240);
+  gr.addColorStop(0, 'rgba(255,215,120,0.14)'); gr.addColorStop(1, 'rgba(255,215,120,0)');
+  ctx.fillStyle = gr; ctx.fillRect(0, 0, 640, 480);
+  gr = ctx.createRadialGradient(5780 - camX, 70, 4, 5780 - camX, 70, 150);
+  gr.addColorStop(0, 'rgba(200,30,30,' + (0.12 + 0.06 * Math.sin(worldClock * 3)) + ')'); gr.addColorStop(1, 'rgba(200,30,30,0)');
+  ctx.fillStyle = gr; ctx.fillRect(0, 0, 640, 480);
+  ctx.globalCompositeOperation = 'source-over';
+}
+function startHall() {
+  startTrans(4880, 330, 'right', () => {
+    startMusic('hall');
+    openDialog(['Ты входишь в огромный холл. Посередине — фонтан, а над ним в луче света сияет золотая статуя. По стене — четыре прохода, залитых бетоном. А на другом конце зала — исполинская гермодверь.']
+      .concat(cadetHall
+        ? [{ n: 'Кадет LaS', t: 'Я осмотрел зал — тихо. Видишь статую? Это наш командир, Дмитрий.' },
+           { n: 'Кадет LaS', t: 'Говорят, он приказал залить бетоном все проходы, кроме одного. А тот запер на четыре ключа.' },
+           { n: 'Фумо', t: 'Четыре ключа... Значит, нам надо их найти.' }]
+        : [{ n: 'Фумо', t: 'Ого... Золотая статуя, четыре залитых прохода и дверь на четыре ключа. Нам нужно найти эти ключи.' }]));
+  });
+}
+SPOTS.push(
+  { x: 5300, y: 395, r: 85, lines: ['Золотая статуя командира с кулаком, вскинутым к потолку.', 'На постаменте табличка:', '«Великому и неповторимому командиру ЛаС Дмитрию».', 'Всё вокруг давно рассыпается, а статуя сияет, как новая.'] },
+  { x: 5430, y: 372, r: 60, lines: ['Вода в чаше застоялась и позеленела. На дне — мелочь и мусор.'] },
+  { x: 5025, y: 205, r: 60, lines: ['Проход залит бетоном до самого верха. Следы опалубки ещё видны.'] },
+  { x: 5155, y: 205, r: 60, lines: ['Ещё один заваленный проход. Бетон свежее, чем всё вокруг.'] },
+  { x: 5445, y: 205, r: 60, lines: ['Проход, замурованный целиком. Из щели торчит ржавая ручка двери.'] },
+  { x: 5575, y: 205, r: 60, lines: ['Четвёртый проход тоже залит. Похоже, выход здесь только один.'] },
+  { x: 5780, y: 215, r: 95, lines: ['Исполинская гермодверь. В её углах — четыре замка под ключи.', 'Все гнёзда пусты, лампы горят красным.', 'Похоже, дальше пока не пройти... Продолжение следует.'] },
+  { x: 4870, y: 205, r: 60, lines: ['Гермодверь, через которую ты пришёл. Створка заклинила — назад дороги нет.'] },
+  { x: 4975, y: 335, r: 70, cond: () => cadetHall, lines: ['Кадет молча смотрит на золотую статую.', { n: 'Кадет LaS', t: 'Командир Дмитрий... Ему поставили золотую статую, а нам не платили три месяца.' }] }
+);
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (mode === 'intro') {
+    drawIntro(dt);
+  } else if (mode === 'battle') {
+    updateBattle(dt);
+    drawBattle();
+  } else {
+    updateGame(dt);
+    drawGame();
+    if (gameFade > 0) {
+      gameFade = Math.max(0, gameFade - dt * 1.5);
+      ctx.fillStyle = 'rgba(0,0,0,' + gameFade + ')';
+      ctx.fillRect(0, 0, 640, 480);
+    }
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
