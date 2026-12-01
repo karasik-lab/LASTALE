@@ -876,7 +876,7 @@ TRACKS.ruins = { bpm: 62, lead: 'triangle', leadVol: 0.07, bars: [
   { bass: 45, arp: [57, 61, 64], mel: [64, null, 61, null, 57, null, null, null] }
 ] };
 
-const WORLD_W = 5960, WORLD_H = 480;
+const WORLD_W = 9200, WORLD_H = 480;
 const WALK = [[30, 190, 598, 455], [560, 246, 1350, 396]];
 const BLOCK = [[195, 170, 392, 266], [45, 268, 162, 312], [482, 328, 520, 347], [532, 358, 568, 375],
                [400, 370, 442, 386], [1062, 352, 1168, 384], [640, 362, 684, 380]];
@@ -1602,6 +1602,8 @@ function sfx(name) {
       case 'hatch': noise(t + 0.2, 2.4, 0.16, 'highpass', 4500, 1500, 0.6); tone('sawtooth', 48, 36, t, 2.4, 0.1); noise(t, 0.15, 0.3, 'bandpass', 800, 300, 3); tone('sine', 60, 30, t + 2.4, 0.4, 0.25); break;
       case 'shot': noise(t, 0.09, 0.3, 'highpass', 1800, 700, 0.8); tone('square', 320, 70, t, 0.1, 0.1); tone('sine', 120, 45, t, 0.12, 0.2); break;
       case 'beep': tone('square', 1200, 1200, t, 0.08, 0.06); tone('square', 1600, 1600, t + 0.11, 0.12, 0.06); break;
+      case 'snore': noise(t, 0.7, 0.07, 'lowpass', 300, 120, 1); tone('sawtooth', 70, 50, t + 0.05, 0.6, 0.04); break;
+      case 'rustle': noise(t, 0.35, 0.08, 'highpass', 2500, 5000, 1); noise(t + 0.12, 0.3, 0.06, 'bandpass', 3500, 2000, 2); break;
       case 'fall': {                                                    // свист ветра в шахте
         const s = actx.createBufferSource(); s.buffer = getNoise(); s.loop = true;
         const f = actx.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 0.8;
@@ -2105,6 +2107,7 @@ function nearestSpot() {
   return best;
 }
 function resetGame() {
+  resetKpz();
   player.x = 290; player.y = 256; player.dir = 'down'; player.moving = false; player.phase = 0;
   emerge = { t: 0 }; dlg = null; shakeX = 0; leverDone = false; gateOpen = 0; alarm = null; fumoOn = false; fumoSpawned = false; fumoMet = false; lightsDone = false; blackout = 0; tele = null; lightEvent = null; hatch = null; hatchOpen = 0; cadetOut = false; cadetDefeated = false; enc = null;
 }
@@ -2118,7 +2121,7 @@ function advanceDialog() {
 addEventListener('keydown', e => {
   if (mode !== 'game' || e.repeat || !['KeyZ', 'Enter', 'Space'].includes(e.code)) return;
   e.preventDefault();
-  if (emerge) return;
+  if (emerge || steal || kDoor) return;
   if (dlg) { advanceDialog(); return; }
   const s = nearestSpot();
   if (s) openDialog(typeof s.lines === 'function' ? s.lines() : s.lines, s.onDone);
@@ -2131,6 +2134,13 @@ function walkable(x, y) {
 }
 function updateGame(dt) {
   worldClock += dt;
+  if (cadetGo) {                                  // кадет уходит по своим делам: вниз, потом по коридору налево
+    const t = (cadetGo.t += dt);
+    if (t < 1.3) { cadetPos.x = 4591; cadetPos.y = 152 + 168 * (t / 1.3); }
+    else { cadetPos.x = 4591 - (t - 1.3) * 170; cadetPos.y = 320; }
+    cadetPos.a = Math.max(0, Math.min(1, (cadetPos.x - 4180) / 220));
+    if (t >= 1.3 && cadetPos.a <= 0.01) { cadetGo = null; cadetWaits = false; cadetPos.a = 0; }
+  }
   if (boardsBroken) breakT += dt;
   motes.forEach(m => {
     m.x += m.vx * dt; m.y += m.vy * dt;
@@ -2169,18 +2179,6 @@ function updateGame(dt) {
     if (trans.t > 1.8) { const after = trans.after; trans = null; after(); }
     return;
   }
-  if (cadetGo) {
-    const t = (cadetGo.t += dt);
-    player.moving = false; player.phase = 0;
-    if (t < 1.4) { const k = t / 1.4; cadetPos.x = 4591 + (4520 - 4591) * k; cadetPos.y = 152 - 22 * k; cadetPos.a = 1; }
-    else { const k = Math.min(1, (t - 1.4) / 1.6); cadetPos.x = 4520; cadetPos.y = 130 - 50 * k; cadetPos.a = 1 - Math.min(1, Math.max(0, (k - 0.2) / 0.6)); }
-    if (t >= 3.4) {
-      cadetGo = null; cadetWaits = false; cadetPos.a = 0; cadetHall = true;
-      openDialog(['Кадет LaS скрылся в темноте за гермодверью. Некоторое время слышны только его шаги, а потом — тишина.',
-        { n: 'Фумо', t: 'Ну что... пойдём за ним? Только осторожно.' }], () => startMusic('fumo'));
-    }
-    return;
-  }
   if (doorL) {
     const t = (doorL.t += dt), kind = doorL.kind;
     player.moving = false; player.phase = 0;
@@ -2190,17 +2188,19 @@ function updateGame(dt) {
     if (t > 5.2) {
       doorL = null; doorLOpen = 1; doorLOpened = true; WALK.push([4488, 112, 4552, 150]);
       if (kind === 'spare') {
-        openDialog(['Гермодверь открыта. За ней — непроглядная тьма.',
-          { n: 'Кадет LaS', t: 'Дальше я сам по себе. Командир не должен знать, что я тебя пропустил.' },
-          { n: 'Кадет LaS', t: 'И первым в этот проход войду я — вдруг там засада. Подожди здесь.' },
-          { n: 'Фумо', t: 'Береги себя, кадет!' },
-          'Кадет поправляет кепку и направляется к проёму.'], startCadetGo);
+        openDialog(['Гермодверь медленно открывается. Из проёма льётся тёплый свет.',
+          { n: 'Кадет LaS', t: 'Дальше иди сам. Мне туда нельзя.' },
+          { n: 'Кадет LaS', t: 'Если узнают, что я тебя пропустил, меня сочтут причастным. Так что мы с тобой не встречались.' },
+          { n: 'Кадет LaS', t: 'Прощай, TFB. И... спасибо, что пощадил.' },
+          { n: 'Фумо', t: 'Пока-пока, кадет! Не простудись!' },
+          'Кадет поправляет кепку, разворачивается и уходит по своим делам.'], startCadetGo);
       } else {
-        openDialog([{ n: 'Фумо', t: 'Готово! Ключ-карта сработала.' }, 'Гермодверь открыта. Впереди — тьма.', { n: 'Фумо', t: 'Пошли, пока она не закрылась!' }], () => startMusic('fumo'));
+        openDialog([{ n: 'Фумо', t: 'Готово! Ключ-карта сработала.' }, 'Гермодверь открыта. Из проёма льётся тёплый свет.', { n: 'Фумо', t: 'Пошли, пока она не закрылась!' }], () => startMusic('fumo'));
       }
     }
     return;
   }
+  if (updateKpz(dt)) return;
   if (tele) {
     tele.t += dt; player.moving = false; player.phase = 0;
     if (!tele.done && tele.t > 0.9) { tele.done = true; player.x = 2580; player.y = 330; player.dir = 'right'; }
@@ -2298,7 +2298,8 @@ const dg = dk.getContext('2d');
 function lighting(camX) {
   const flick = 0.75 + 0.25 * Math.sin(worldClock * 17) * Math.sin(worldClock * 5.3);
   dg.globalCompositeOperation = 'source-over'; dg.clearRect(0, 0, 640, 480);
-  dg.fillStyle = 'rgba(3,2,8,' + (0.88 + 0.115 * blackout) + ')'; dg.fillRect(0, 0, 640, 480);
+  const hl = player.x > 5960 ? 0.35 : Math.max(0, Math.min(1, (player.x - 4740) / 60));
+  dg.fillStyle = 'rgba(3,2,8,' + (0.88 - 0.52 * hl + 0.115 * blackout) + ')'; dg.fillRect(0, 0, 640, 480);
   dg.globalCompositeOperation = 'destination-out';
   const hole = (x, y, r, a) => {
     const gr = dg.createRadialGradient(x, y, r * 0.1, x, y, r);
@@ -2313,7 +2314,8 @@ function lighting(camX) {
   [700, 900, 1100, 1300].forEach((x, i) => { if (Math.sin(worldClock * (3 + i) + i * 5) > (i % 2 ? 0.3 : -0.5)) hole(x - camX, 110, 120, 0.55); });
   LAMPS2.forEach((x, i) => { if (lamp2On(i)) hole(x - camX, 110, 150, 0.6); });
   LAMPS3.forEach((x, i) => { if (lamp3On(i)) hole(x - camX, 110, 130, 0.4); });
-  hole(5300 - camX, 190, 260, 0.9); hole(5300 - camX, 330, 200, 0.45); hole(5780 - camX, 70, 160, 0.45);
+  kHoles(hole, camX);
+  CHANDS.forEach(x => hole(x - camX, 150, 270, 0.95)); hole(5300 - camX, 330, 320, 0.9); hole(5780 - camX, 80, 200, 0.7); hole(4520 - camX, 90, 180, 0.85 * doorLOpen);
   { const nl = neonLevel(); hole(2040 - camX, 120, 240, 0.5 * nl + 0.12); hole(2040 - camX, 300, 180, 0.35 * nl); }
   if (alarm) { const lv = alarmLevel(); BEACONS.forEach((x, i) => hole(x - camX, 70, 150, 0.7 * lv * (0.5 + 0.5 * Math.sin(alarm.t * 7 + i)))); }
   dg.globalCompositeOperation = 'source-over';
@@ -2354,6 +2356,7 @@ function drawDialog() {
 }
 function drawGame() {
   let camX = Math.max(0, Math.min(WORLD_W - 640, Math.round(player.x - 320)));
+  if (player.x > 5960 && player.x < 7000) camX = Math.max(6000, Math.min(6160, camX)); else if (player.x > 4700 && player.x <= 5960) camX = Math.min(5360, camX);
   if (alarm) {
     const t = alarm.t, w = Math.min(1, Math.max(0, t - 1.2)) * (1 - Math.min(1, Math.max(0, (t - 7.2) / 1.3)));
     camX = Math.round(camX + (920 - camX) * w);
@@ -2382,6 +2385,8 @@ function drawGame() {
   drawAlarm(camX);
   drawLRed(camX);
   drawGrandGlow(camX);
+  drawKGlow(camX);
+  drawDoorGlow(camX);
   if (haveCrowbar) {
     ctx.fillStyle = '#7a7a84'; ctx.fillRect(14, 22, 40, 5); ctx.fillRect(48, 14, 5, 13);
     ctx.fillStyle = '#a03030'; ctx.fillRect(14, 22, 8, 5);
@@ -2392,7 +2397,8 @@ function drawGame() {
     ctx.fillStyle = '#e8eef2'; ctx.fillRect(14, 44, 24, 15); ctx.fillStyle = '#3a6ad0'; ctx.fillRect(14, 48, 24, 4); ctx.fillStyle = '#c8a020'; ctx.fillRect(18, 54, 6, 4);
     ctx.fillStyle = '#ddd'; ctx.font = '14px "Courier New", monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText('КЛЮЧ-КАРТА', 46, 56);
   }
-  if (!dlg && !emerge && !alarm && nearestSpot()) {
+  drawKpzHud(camX);
+  if (!dlg && !emerge && !alarm && !steal && !kDoor && nearestSpot()) {
     ctx.fillStyle = '#aaa'; ctx.font = '14px "Courier New", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
     ctx.fillText('Z — осмотреть', 320, 468); ctx.textAlign = 'left';
   }
@@ -2473,7 +2479,7 @@ function startDoorL(kind) { doorL = { t: 0, kind }; stopMusic(0.2); }
 })();
 OBJECTS.push({ y: 10, draw: g => LAMPS3.forEach((x, i) => { g.fillStyle = lamp3On(i) ? '#e03030' : '#601818'; g.fillRect(x - 9, 24, 18, 10); }) });
 OBJECTS.push({ y: 121, draw: g => {                                                         // створка гермодвери и лампа считывателя
-  if (doorLOpen > 0) { g.fillStyle = '#05070a'; g.fillRect(4478, 18, 84, 102); }
+  if (doorLOpen > 0) { g.fillStyle = '#f2e2a8'; g.fillRect(4478, 18, 84, 102); g.fillStyle = '#fff6d8'; g.fillRect(4490, 18, 60, 102); g.fillStyle = '#e0c878'; for (let y = 24; y < 120; y += 18) g.fillRect(4478, y, 84, 2); }
   const h = Math.round(102 * (1 - doorLOpen) / 3) * 3;
   if (h > 0) {
     g.fillStyle = '#2a2832'; g.fillRect(4478, 18, 84, h);
@@ -2509,23 +2515,26 @@ function drawLRed(camX) {
   ctx.globalCompositeOperation = 'source-over';
 }
 SPOTS.push({ x: 4520, y: 168, r: 85,
-  lines: () => doorLOpened ? ['Гермодверь открыта. За ней — тьма. Можно войти.']
+  lines: () => doorLOpened ? ['Гермодверь открыта. За ней — тёплый свет. Можно войти.']
     : haveCard ? ['Гермодверь заперта. Считыватель мигает красным и просит ключ-карту.', { n: 'Фумо', t: 'Не торопись, я сейчас!' }]
     : ['Гермодверь заперта. Считыватель мигает красным и просит ключ-карту.'] });
 
-// ===================== БОЛЬШОЙ ХОЛЛ: фонтан, золотая статуя, 4 бетонных прохода, дверь на 4 ключа =====================
+// ===================== БОЛЬШОЙ ХОЛЛ ЛАСНИКОВ: главный зал =====================
 const HX0 = 4780, HX1 = 5900, FCX = 5300;
-let hallEntered = false, cadetHall = false;
+let hallEntered = false;
 WALK.push([4800, 190, 5870, 455]);
+BLOCK.push([4930, 360, 5010, 374], [5590, 360, 5670, 374]);
 TRACKS.hall = { bpm: 70, lead: 'triangle', leadVol: 0.09, bars: [
   { bass: 45, arp: [57, 60, 64], mel: [69, null, null, 72, null, null, 76, null] },
   { bass: 41, arp: [53, 57, 60], mel: [72, null, null, 69, null, null, 65, null] },
   { bass: 48, arp: [55, 60, 64], mel: [72, null, 76, null, 79, null, 76, null] },
   { bass: 40, arp: [56, 59, 64], mel: [71, null, 68, null, 64, null, null, null] }
 ] };
-function inFountain(x, y) { const u = (x - FCX) / 138, v = (y - 322) / 46; return u * u + v * v < 1; }
+function inFountain(x, y) { const u = (x - FCX) / 158, v = (y - 322) / 50; return u * u + v * v < 1; }
+const CHANDS = [4960, 5130, 5300, 5470, 5640];
+const DOORS4 = [{ x: 4990, n: 'КПЗ', open: true }, { x: 5130, n: 'ОРУЖЕЙНАЯ' }, { x: 5400, n: 'АРХИВ' }, { x: 5540, n: 'ШТАБ' }];
 
-// ---- кадет из отдельных частей (цветной): простой, но живой набор движений ----
+// ---- кадет из отдельных частей (цветной) ----
 function buildRigC(rows, lk, rk) {
   const body = rows.map((r, i) => i < 10 ? r : '....' + r.slice(4, 14) + '....');
   return { body: toCanvas(body), armL: toCanvas(rows.slice(10).map(r => r.slice(1, 4))), armR: toCanvas(rows.slice(10).map(r => r.slice(14, 17))), legL: legImg[lk], legR: legImg[rk] };
@@ -2533,9 +2542,9 @@ function buildRigC(rows, lk, rk) {
 const cadetRig = buildRigC([...CAD_HEAD, ...LAS_TORSO], 'lasFront', 'lasFront');
 function cadetIdlePose(c) { return { body: { dx: Math.sin(c * 0.7) * 0.3, dy: Math.sin(c * 2.2) * 0.35 }, rot: Math.sin(c * 0.9) * 0.025, armL: { ang: Math.sin(c * 2.2) * 0.04 }, armR: { ang: -Math.sin(c * 2.2) * 0.04 } }; }
 function cadetLPose() {
-  if (cadetGo) return walkPose(cadetGo.t * 10);
+  if (cadetGo) return cadetGo.t > 0.9 && cadetGo.t < 1.3 ? Object.assign(walkPose(cadetGo.t * 10), { armR: { ang: -0.5, dy: 0 } }) : walkPose(cadetGo.t * 10);
   const P = cadetIdlePose(worldClock);
-  if (doorL && doorL.kind === 'spare' && doorL.t > 0.2 && doorL.t < 1.4) {          // тянется картой к считывателю
+  if (doorL && doorL.kind === 'spare' && doorL.t > 0.2 && doorL.t < 1.4) {
     const k = Math.sin(Math.PI * Math.min(1, (doorL.t - 0.2) / 1.2));
     P.armR = { ang: -2.5 * k, dy: -k }; P.rot = 0.05 * k;
   }
@@ -2545,129 +2554,497 @@ function cadetBattlePose(b) {
   const c = b.t;
   if (b.st === 'leave') return walkPose(b.t * 10);
   const P = { body: { dx: 0, dy: Math.sin(c * 2.2) * 0.35 }, rot: 0 };
-  if (spareable() && b.st !== 'dodge') {                                              // сдаётся: руки вверх
+  if (spareable() && b.st !== 'dodge') {
     P.armL = { ang: 2.1 + Math.sin(c * 5) * 0.08, dy: 0 }; P.armR = { ang: -2.1 - Math.sin(c * 5 + 1) * 0.08, dy: 0 };
-  } else if (b.mercy >= 1) P.body.dx = Math.sin(c * 30) * 0.25;                      // нервно дрожит
+  } else if (b.mercy >= 1) P.body.dx = Math.sin(c * 30) * 0.25;
   return P;
 }
 
-// ---- декорации холла (фон) ----
+// ---- отделка зала ----
+function ringEll(g, cx, cy, rx, ry, col) {
+  g.fillStyle = col;
+  for (let a = 0; a < 6.2832; a += 0.0035) g.fillRect(Math.round((cx + rx * Math.cos(a)) / 3) * 3, Math.round((cy + ry * Math.sin(a)) / 3) * 3, 3, 3);
+}
+function banner(g, x) {
+  g.fillStyle = '#d8b040'; g.fillRect(x - 3, 28, 40, 4);
+  g.fillStyle = '#f4f7ff'; g.fillRect(x, 32, 34, 74);
+  g.fillStyle = '#2a4a9a'; g.fillRect(x, 32, 34, 3); g.fillRect(x, 32, 3, 74); g.fillRect(x + 31, 32, 3, 74); g.fillRect(x, 103, 34, 3);
+  g.fillRect(x + 16, 48, 2, 26); g.fillRect(x + 5, 60, 24, 2);
+  for (let i = -9; i <= 9; i += 2) { g.fillRect(x + 17 + i, 61 + i, 2, 2); g.fillRect(x + 17 + i, 61 - i, 2, 2); }
+  g.fillStyle = '#d8b040'; for (let i = 0; i < 6; i++) g.fillRect(x + 2 + i * 6, 106, 3, 6);
+}
+function chandelier(g, x) {
+  g.fillStyle = '#b8a050'; g.fillRect(x - 1, 0, 2, 24);
+  g.fillStyle = '#d8b040'; g.fillRect(x - 28, 24, 56, 4); g.fillRect(x - 18, 28, 36, 3); g.fillRect(x - 8, 31, 16, 3);
+  g.fillStyle = '#cfe8ff'; for (let i = -24; i <= 24; i += 8) g.fillRect(x + i, 34, 3, 8 + (i % 16 === 0 ? 4 : 0));
+  g.fillStyle = '#fff2a0'; for (let i = -24; i <= 24; i += 12) { g.fillRect(x + i, 18, 3, 6); g.fillStyle = '#fff'; g.fillRect(x + i, 17, 3, 2); g.fillStyle = '#fff2a0'; }
+}
+function ornateDoor(g, d) {
+  const x = d.x;
+  if (d.open) {
+    g.fillStyle = '#c8a030'; g.fillRect(x - 6, 26, 82, 114); g.fillStyle = '#e8c850'; g.fillRect(x - 6, 26, 82, 3); g.fillRect(x - 6, 26, 3, 114);
+    g.fillStyle = '#0a0d12'; g.fillRect(x, 32, 70, 108); g.fillStyle = '#16202a'; g.fillRect(x + 4, 36, 62, 100);
+    g.fillStyle = '#f2f4fa'; g.fillRect(x, 32, 16, 108); g.fillStyle = '#e0e5f0'; g.fillRect(x + 3, 38, 10, 96); g.fillStyle = '#3a5aa0'; g.fillRect(x, 32, 2, 108); g.fillRect(x + 14, 32, 2, 108);
+    g.fillStyle = '#d8b040'; g.fillRect(x + 8, 84, 3, 12);
+    g.fillStyle = '#d8d4c4'; g.fillRect(x + 20, 12, 46, 12); g.fillStyle = '#2a2820'; g.font = 'bold 9px "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('КПЗ', x + 43, 18); g.textAlign = 'left';
+    return;
+  }
+  g.fillStyle = '#c8a030'; g.fillRect(x - 6, 26, 82, 114); g.fillStyle = '#e8c850'; g.fillRect(x - 6, 26, 82, 3); g.fillRect(x - 6, 26, 3, 114);
+  g.fillStyle = '#f2f4fa'; g.fillRect(x, 32, 70, 108);
+  g.fillStyle = '#e0e5f0'; g.fillRect(x + 3, 36, 31, 100); g.fillRect(x + 37, 36, 30, 100);
+  g.fillStyle = '#3a5aa0'; [x + 3, x + 37].forEach(px => { g.fillRect(px, 36, 31, 2); g.fillRect(px, 134, 31, 2); g.fillRect(px, 36, 2, 100); g.fillRect(px + 29, 36, 2, 100); });
+  g.fillStyle = '#c8d4ee'; g.fillRect(x + 9, 46, 19, 36); g.fillRect(x + 43, 46, 19, 36); g.fillRect(x + 9, 90, 19, 36); g.fillRect(x + 43, 90, 19, 36);
+  g.fillStyle = '#a88418'; g.fillRect(x + 34, 32, 3, 108);
+  g.fillStyle = '#d8b040'; g.fillRect(x + 28, 84, 4, 12); g.fillRect(x + 40, 84, 4, 12);
+  g.fillStyle = '#d8b040'; g.fillRect(x + 4, 8, 62, 15);                                           // табличка над дверью
+  g.fillStyle = '#2a2008'; g.font = 'bold 8px "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(d.n, x + 35, 16); g.textAlign = 'left';
+  g.fillStyle = '#c8a030'; g.fillRect(x + 78, 74, 26, 42);                                          // кодовая панель
+  g.fillStyle = '#1a2030'; g.fillRect(x + 81, 77, 20, 36); g.fillStyle = '#0a1020'; g.fillRect(x + 83, 79, 16, 8);
+  g.fillStyle = '#9aa6c0'; for (let r = 0; r < 4; r++) for (let c = 0; c < 3; c++) g.fillRect(x + 83 + c * 6, 90 + r * 5, 4, 4);
+}
 (function buildGrand() {
-  const g = bg.getContext('2d');
-  for (let ty = 140; ty < 480; ty += 40) for (let tx = HX0; tx < HX1; tx += 40) {
-    g.fillStyle = (Math.floor((tx - HX0) / 40) + Math.floor((ty - 140) / 40)) % 2 ? '#2e2e38' : '#262630'; g.fillRect(tx, ty, 40, 40);
-    g.fillStyle = '#16161c'; g.fillRect(tx, ty, 40, 2); g.fillRect(tx, ty, 2, 40);
+  const g = bg.getContext('2d'), W = HX1 - HX0;
+  for (let ty = 140; ty < 480; ty += 40) for (let tx = HX0; tx < HX1; tx += 40) {              // белый мрамор
+    g.fillStyle = (Math.floor((tx - HX0) / 40) + Math.floor((ty - 140) / 40)) % 2 ? '#e2e6f0' : '#d2d8e6'; g.fillRect(tx, ty, 40, 40);
+    g.fillStyle = '#b4bcd0'; g.fillRect(tx, ty, 40, 1); g.fillRect(tx, ty, 1, 40);
+    g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(tx + 4, ty + 4, 10, 2);
   }
-  wallPanel(g, HX0, 0, HX1, 140);
-  g.fillStyle = '#0b0a10'; g.fillRect(HX0 - 6, 0, 30, 480); g.fillRect(HX1 - 24, 0, 60, 480);
-  [4950, 5075, 5205, 5380, 5495, 5625].forEach(x => {                 // пилястры
-    g.fillStyle = '#454558'; g.fillRect(x, 10, 24, 130); g.fillStyle = '#5a5a70'; g.fillRect(x, 10, 4, 130);
-    g.fillStyle = '#a88418'; g.fillRect(x - 3, 10, 30, 8); g.fillStyle = '#34343f'; g.fillRect(x - 3, 126, 30, 14);
+  ringEll(g, FCX, 338, 345, 92, '#d8b040'); ringEll(g, FCX, 338, 335, 88, '#2a4a9a'); ringEll(g, FCX, 338, 325, 84, '#d8b040');   // медальон вокруг фонтана
+  for (let a = 0; a < 6.2832; a += 0.2618) { g.fillStyle = '#d8b040'; g.fillRect(Math.round((FCX + 300 * Math.cos(a)) / 3) * 3, Math.round((338 + 78 * Math.sin(a)) / 3) * 3, 6, 6); }
+  g.fillStyle = '#26407a'; g.fillRect(4880, 400, 850, 44);                                      // синяя дорожка с золотой каймой
+  g.fillStyle = '#d8b040'; g.fillRect(4880, 400, 850, 3); g.fillRect(4880, 441, 850, 3);
+  g.fillStyle = '#3a5aa0'; for (let x = 4896; x < 5720; x += 32) g.fillRect(x, 418, 14, 6);
+  // стена: золотой фриз, ивори, синяя панель
+  g.fillStyle = '#e8ecf4'; g.fillRect(HX0, 0, W, 140);
+  g.fillStyle = '#d4dae8'; for (let x = HX0 + 20; x < HX1; x += 60) g.fillRect(x, 32, 2, 72);
+  g.fillStyle = '#2a3f7a'; g.fillRect(HX0, 0, W, 26); g.fillStyle = '#d8b040'; g.fillRect(HX0, 26, W, 3);
+  for (let x = HX0 + 10; x < HX1; x += 36) { g.fillRect(x + 3, 9, 4, 4); g.fillRect(x, 12, 10, 2); g.fillRect(x + 3, 14, 4, 4); }
+  g.fillStyle = '#26407a'; g.fillRect(HX0, 106, W, 34); g.fillStyle = '#d8b040'; g.fillRect(HX0, 104, W, 3);
+  g.fillStyle = '#2f4d94'; for (let x = HX0 + 6; x < HX1 - 30; x += 50) g.fillRect(x, 112, 38, 22);
+  g.fillStyle = '#c8a030'; g.fillRect(HX0, 134, W, 6);
+  g.fillStyle = '#0b0a10'; g.fillRect(HX0 - 6, 0, 8, 480); g.fillRect(HX1 - 4, 0, 40, 480);
+  g.fillStyle = '#c8a030'; g.fillRect(HX0 + 2, 0, 4, 480);
+  [4800, 4936, 5098, 5366, 5508, 5870].forEach(x => {                                          // пилястры
+    g.fillStyle = '#f4f6fc'; g.fillRect(x, 8, 24, 132); g.fillStyle = '#c8d0e0'; g.fillRect(x + 17, 8, 7, 132); g.fillStyle = '#fff'; g.fillRect(x + 3, 8, 3, 132);
+    g.fillStyle = '#d8b040'; g.fillRect(x - 3, 8, 30, 8); g.fillRect(x - 3, 124, 30, 16);
   });
-  pipe(g, 4810, 4940, 30); pipe(g, 5660, 5870, 30);
-  g.fillStyle = '#4a4858'; g.fillRect(4824, 26, 94, 114); g.fillStyle = '#05070a'; g.fillRect(4832, 34, 78, 106);   // гермодверь, через которую пришли
-  for (let y = 34; y < 140; y += 24) { g.fillStyle = (y / 24) % 2 ? '#6a5a2a' : '#14131a'; g.fillRect(4824, y, 8, 12); }
-  g.fillStyle = '#30d060'; g.fillRect(4924, 60, 8, 8);
-  concreteDoor(g, 4990); concreteDoor(g, 5120); concreteDoor(g, 5410); concreteDoor(g, 5540);                   // залитые бетоном проходы
+  [5240, 5332, 5652, 4944].forEach(x => banner(g, x));
+  DOORS4.forEach(d => ornateDoor(g, d));
+  // арка, через которую мы пришли
+  g.fillStyle = '#c8a030'; g.fillRect(4824, 26, 94, 114); g.fillStyle = '#e8c850'; g.fillRect(4824, 26, 94, 3);
+  g.fillStyle = '#7a8296'; g.fillRect(4832, 34, 78, 106); g.fillStyle = '#5a6278'; g.fillRect(4832, 34, 78, 6);
+  for (let y = 40; y < 140; y += 24) { g.fillStyle = (y / 24) % 2 ? '#d8b040' : '#2a2832'; g.fillRect(4832, y, 6, 12); g.fillRect(4904, y, 6, 12); }
+  g.fillStyle = '#30d060'; g.fillRect(4922, 60, 8, 8);
   // исполинская гермодверь на 4 ключа
-  g.fillStyle = '#4a4858'; g.fillRect(5694, 4, 172, 136); g.fillStyle = '#2a2832'; g.fillRect(5704, 12, 152, 128);
-  for (let x = 5704; x < 5856; x += 24) { g.fillStyle = (x / 24) % 2 ? '#6a5a2a' : '#14131a'; g.fillRect(x, 12, 12, 8); }
-  g.fillStyle = '#8a9aa4'; g.fillRect(5760, 56, 40, 40); g.fillStyle = '#14131a'; g.fillRect(5778, 56, 4, 40); g.fillRect(5760, 74, 40, 4);
+  g.fillStyle = '#d8b040'; g.fillRect(5694, 4, 172, 136); g.fillStyle = '#aeb8cc'; g.fillRect(5702, 12, 156, 128);
+  g.fillStyle = '#8a96b0'; g.fillRect(5702, 12, 156, 8); g.fillRect(5702, 132, 156, 8);
+  for (let x = 5712; x < 5850; x += 16) { g.fillStyle = '#d8b040'; g.fillRect(x, 14, 4, 4); g.fillRect(x, 134, 4, 4); }
+  g.fillStyle = '#2a4a9a'; g.fillRect(5758, 54, 44, 44); g.fillStyle = '#f4f7ff'; g.fillRect(5778, 58, 4, 36); g.fillRect(5762, 74, 36, 4);
+  for (let i = -12; i <= 12; i += 3) { g.fillRect(5780 + i, 76 + i, 3, 3); g.fillRect(5780 + i, 76 - i, 3, 3); }
   [[5712, 30], [5826, 30], [5712, 92], [5826, 92]].forEach(p => {
-    g.fillStyle = '#6a6878'; g.fillRect(p[0] - 2, p[1] - 2, 26, 30); g.fillStyle = '#14131a'; g.fillRect(p[0], p[1], 22, 26);
-    g.fillStyle = '#8a9aa4'; g.fillRect(p[0] + 8, p[1] + 8, 6, 6); g.fillRect(p[0] + 10, p[1] + 14, 2, 8);
+    g.fillStyle = '#d8b040'; g.fillRect(p[0] - 3, p[1] - 3, 28, 32); g.fillStyle = '#1a2030'; g.fillRect(p[0], p[1], 22, 26);
+    g.fillStyle = '#d8b040'; g.fillRect(p[0] + 8, p[1] + 8, 6, 6); g.fillRect(p[0] + 10, p[1] + 14, 2, 8);
   });
-  g.fillStyle = '#3a1a22'; g.fillRect(4860, 372, 860, 44);                                       // потёртая ковровая дорожка
-  g.fillStyle = '#a88418'; g.fillRect(4860, 372, 860, 3); g.fillRect(4860, 413, 860, 3);
-  g.fillStyle = '#2e2e38'; g.fillRect(5000, 380, 40, 12); g.fillRect(5400, 396, 30, 10); g.fillRect(5600, 384, 50, 8);
-  [[4900, 230, 20, 1, 1], [5180, 430, 22, -1, -1], [5460, 250, 24, 1, 1], [5700, 420, 20, -1, 1], [5040, 70, 14, 1, 1], [5580, 80, 14, -1, 1]]
-    .forEach(c => crack(g, c[0], c[1], c[2], c[3], c[4]));
-  for (let i = 0; i < 60; i++) {
-    const x = HX0 + 40 + Math.floor(rnd() * 1040 / 3) * 3, y = 160 + Math.floor(rnd() * 300 / 3) * 3;
-    g.fillStyle = ['#3a3a48', '#4a4a5a', '#6a6a7a', '#1a1a20'][Math.floor(rnd() * 4)];
-    g.fillRect(x, y, 3 + Math.floor(rnd() * 3) * 3, 3 + Math.floor(rnd() * 2) * 3);
-  }
+  CHANDS.forEach(x => chandelier(g, x));
 })();
 
-// фонтан и золотая статуя
-OBJECTS.push({ y: 368, draw: g => {
+// ---- мебель и растения ----
+function plant(g, x, y) {
+  g.fillStyle = '#f4f6fc'; g.fillRect(x - 12, y - 22, 24, 22); g.fillStyle = '#d8b040'; g.fillRect(x - 13, y - 24, 26, 4); g.fillStyle = '#c8d0e0'; g.fillRect(x + 6, y - 20, 6, 20);
+  [['#1a5a2a', 0, -60, 8, 40], ['#2a7a3a', -14, -52, 8, 30], ['#2a7a3a', 10, -54, 8, 32], ['#3a9a4a', -6, -70, 8, 30], ['#3a9a4a', 4, -66, 8, 28], ['#1a5a2a', -22, -42, 8, 22], ['#1a5a2a', 18, -44, 8, 24]]
+    .forEach(l => { g.fillStyle = l[0]; g.fillRect(x + l[1] - 4, y + l[2], l[3], l[4]); g.fillRect(x + l[1] - 8, y + l[2] + 6, 16, 5); });
+}
+function bench(g, x, y) {
+  g.fillStyle = '#f4f6fc'; g.fillRect(x - 40, y - 22, 80, 8); g.fillStyle = '#26407a'; g.fillRect(x - 38, y - 30, 76, 10);
+  g.fillStyle = '#d8b040'; g.fillRect(x - 40, y - 14, 6, 14); g.fillRect(x + 34, y - 14, 6, 14); g.fillRect(x - 40, y - 32, 80, 2);
+}
+OBJECTS.push({ y: 190, draw: g => { plant(g, 4850, 190); plant(g, 5850, 190); plant(g, 5060, 190); plant(g, 5540, 190); } });
+OBJECTS.push({ y: 374, draw: g => { bench(g, 4970, 374); bench(g, 5630, 374); } });
+
+// ---- фонтан и золотая статуя ----
+OBJECTS.push({ y: 372, draw: g => {
   const cx = FCX, t = worldClock;
   const ell = (cy, rx, ry, col) => { for (let y = -ry; y <= ry; y += 3) { const hw = Math.round(rx * Math.sqrt(Math.max(0, 1 - (y / ry) * (y / ry))) / 3) * 3; g.fillStyle = col; g.fillRect(cx - hw, cy + y, hw * 2, 3); } };
-  ell(304, 132, 40, '#8a8a98'); ell(306, 118, 32, '#16313a');
-  g.fillStyle = '#2a5560';
-  for (let k = 0; k < 8; k++) {
-    const wx = cx - 96 + ((k * 31 + t * 12) % 192), wy = 306 + ((k * 13) % 40) - 18;
-    if (((wx - cx) / 108) ** 2 + ((wy - 306) / 28) ** 2 < 1) g.fillRect(Math.round(wx), wy, 14, 2);
+  ell(304, 150, 46, '#f0f3fa'); ell(307, 134, 36, '#4aa8d8'); ell(309, 112, 28, '#3a90c0');
+  g.fillStyle = '#9ad8f0';
+  for (let k = 0; k < 10; k++) {
+    const wx = cx - 100 + ((k * 31 + t * 14) % 200), wy = 308 + ((k * 13) % 44) - 20;
+    if (((wx - cx) / 120) ** 2 + ((wy - 308) / 30) ** 2 < 1) g.fillRect(Math.round(wx), wy, 14, 2);
   }
-  for (let x = cx - 132; x < cx + 132; x += 3) {                                                  // передняя стенка чаши
-    const u = (x + 1.5 - cx) / 132, yb = Math.round(304 + 40 * Math.sqrt(Math.max(0, 1 - u * u)));
-    g.fillStyle = '#6a6a78'; g.fillRect(x, yb, 3, 26); g.fillStyle = '#4a4a56'; g.fillRect(x, yb + 20, 3, 6); g.fillStyle = '#a0a0b0'; g.fillRect(x, yb - 1, 3, 2);
+  [[0, 1.3, '#ff9a30'], [2.1, 0.9, '#ffc040'], [4.2, 1.6, '#ff7a20']].forEach(f => {                // золотые рыбки
+    const a = t * 0.6 * f[1] + f[0], fx = cx + 92 * Math.cos(a), fy = 312 + 20 * Math.sin(a), d = Math.cos(a) > 0 ? -1 : 1;
+    g.fillStyle = f[2]; g.fillRect(Math.round(fx) - 4, Math.round(fy), 8, 3); g.fillRect(Math.round(fx) + (d > 0 ? 4 : -7), Math.round(fy) - 1, 3, 5);
+  });
+  for (let x = cx - 150; x < cx + 150; x += 3) {                                                    // передняя стенка чаши
+    const u = (x + 1.5 - cx) / 150, yb = Math.round(304 + 46 * Math.sqrt(Math.max(0, 1 - u * u)));
+    g.fillStyle = '#dfe4f0'; g.fillRect(x, yb, 3, 30); g.fillStyle = '#b8c0d4'; g.fillRect(x, yb + 24, 3, 6);
+    g.fillStyle = '#d8b040'; g.fillRect(x, yb + 7, 3, 2); g.fillStyle = '#fff'; g.fillRect(x, yb - 1, 3, 2);
   }
-  g.fillStyle = '#5a5a68'; g.fillRect(cx - 62, 246, 124, 58); g.fillStyle = '#8a8a98'; g.fillRect(cx - 68, 240, 136, 8); g.fillStyle = '#6a6a78'; g.fillRect(cx - 68, 300, 136, 10);
-  g.fillStyle = '#3a3020'; g.fillRect(cx - 54, 256, 108, 38); g.fillStyle = '#a88418'; g.fillRect(cx - 54, 256, 108, 2); g.fillRect(cx - 54, 292, 108, 2);
-  g.font = 'bold 7px "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#e8c850';
+  g.fillStyle = '#e8ecf6'; g.fillRect(cx - 62, 246, 124, 58); g.fillStyle = '#fff'; g.fillRect(cx - 68, 240, 136, 8); g.fillStyle = '#d8b040'; g.fillRect(cx - 68, 248, 136, 2);
+  g.fillStyle = '#c8d0e0'; g.fillRect(cx - 68, 300, 136, 10); g.fillStyle = '#d8b040'; g.fillRect(cx - 68, 300, 136, 2);
+  g.fillStyle = '#d8b040'; g.fillRect(cx - 56, 254, 112, 42); g.fillStyle = '#2a2008'; g.fillRect(cx - 54, 256, 108, 38);
+  g.fillStyle = '#c8a030'; g.fillRect(cx - 54, 256, 108, 2); g.fillRect(cx - 54, 292, 108, 2);
+  g.font = 'bold 7px "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#f4d870';
   g.fillText('ВЕЛИКОМУ И НЕПОВТОРИМОМУ', cx, 266); g.fillText('КОМАНДИРУ ЛаС', cx, 276); g.fillText('ДМИТРИЮ', cx, 286); g.textAlign = 'left';
-  g.fillStyle = '#6a9aa8';                                                                        // струйки по углам постамента
-  [cx - 56, cx - 28, cx + 28, cx + 56].forEach((x, j) => { for (let k = 0; k < 3; k++) g.fillRect(x, 300 + ((t * 50 + k * 9 + j * 5) % 22), 2, 5); });
-  const G1 = '#e8c040', G2 = '#c89a20', G3 = '#8a6a10', GH = '#fff2a0';                           // золотая статуя
+  for (let j = 0; j < 8; j++) {                                                                     // струи фонтана
+    const a = j * Math.PI / 4, bx = cx + 112 * Math.cos(a), by = 308 + 28 * Math.sin(a);
+    for (let k = 0; k < 4; k++) {
+      const u = (t * 0.7 + j * 0.125 + k * 0.05) % 1, x = bx + (cx - bx) * u, y = by + (298 - by) * u - 36 * Math.sin(Math.PI * u);
+      g.fillStyle = k === 0 ? '#fff' : '#bfe8ff'; g.fillRect(Math.round(x), Math.round(y), 3, 3);
+    }
+  }
+  const G1 = '#f0c848', G2 = '#d0a028', G3 = '#8a6a10', GH = '#fff6b0';                           // золотая статуя
+  g.fillStyle = G3; g.fillRect(cx - 34, 158, 68, 74);                                               // плащ
+  g.fillStyle = G2; g.fillRect(cx - 30, 160, 60, 70);
   g.fillStyle = G3; g.fillRect(cx - 20, 228, 16, 12); g.fillRect(cx + 4, 228, 16, 12);
-  g.fillStyle = G1; g.fillRect(cx - 18, 196, 14, 34); g.fillRect(cx + 4, 196, 14, 34);
-  g.fillStyle = G2; g.fillRect(cx + 12, 196, 6, 34);
+  g.fillStyle = G1; g.fillRect(cx - 18, 196, 14, 34); g.fillRect(cx + 4, 196, 14, 34); g.fillStyle = G2; g.fillRect(cx + 12, 196, 6, 34);
   g.fillStyle = G1; g.fillRect(cx - 26, 150, 52, 50); g.fillStyle = G3; g.fillRect(cx - 26, 190, 52, 6);
   g.fillStyle = G2; g.fillRect(cx + 14, 150, 12, 40); g.fillRect(cx - 34, 150, 14, 8); g.fillRect(cx + 20, 150, 14, 8);
-  g.fillStyle = G3; g.fillRect(cx - 4, 160, 3, 3); g.fillRect(cx - 4, 172, 3, 3); g.fillRect(cx - 4, 184, 3, 3);
+  g.fillStyle = G3; for (let y = 160; y < 190; y += 12) g.fillRect(cx - 4, y, 3, 3);
+  g.fillStyle = '#d8b040'; g.fillRect(cx - 22, 156, 3, 30); g.fillRect(cx + 19, 156, 3, 30);       // аксельбанты
   g.fillStyle = G2; g.fillRect(cx - 34, 156, 10, 40); g.fillStyle = G1; g.fillRect(cx - 34, 196, 10, 10);
-  g.fillStyle = G1; g.fillRect(cx + 26, 104, 10, 50); g.fillRect(cx + 24, 92, 14, 14);            // вскинутый кулак
+  g.fillStyle = G1; g.fillRect(cx + 26, 104, 10, 50); g.fillRect(cx + 24, 92, 14, 14);
   g.fillStyle = G1; g.fillRect(cx - 12, 126, 24, 24); g.fillStyle = G3; g.fillRect(cx - 8, 134, 4, 4); g.fillRect(cx + 4, 134, 4, 4); g.fillRect(cx - 4, 144, 8, 2);
-  g.fillStyle = G2; g.fillRect(cx - 16, 116, 32, 10); g.fillStyle = G3; g.fillRect(cx - 18, 124, 36, 5);
-  g.fillStyle = GH; g.fillRect(cx - 26, 150, 3, 40); g.fillRect(cx - 18, 196, 3, 30); g.fillRect(cx - 12, 126, 3, 22); g.fillRect(cx - 16, 116, 32, 2);
-  const pts = [[cx - 16, 160], [cx + 8, 190], [cx + 30, 100], [cx - 6, 130]], sp = pts[Math.floor(t * 2) % 4];
-  g.fillStyle = '#fff'; g.fillRect(sp[0] - 4, sp[1] - 1, 9, 3); g.fillRect(sp[0] - 1, sp[1] - 4, 3, 9);
+  g.fillStyle = G2; g.fillRect(cx - 16, 116, 32, 10); g.fillStyle = G3; g.fillRect(cx - 18, 124, 36, 5); g.fillStyle = '#fff6b0'; g.fillRect(cx - 3, 117, 6, 6);
+  g.fillStyle = GH; g.fillRect(cx - 26, 150, 3, 40); g.fillRect(cx - 18, 196, 3, 30); g.fillRect(cx - 12, 126, 3, 22); g.fillRect(cx - 16, 116, 32, 2); g.fillRect(cx + 26, 104, 3, 48);
+  const pts = [[cx - 16, 160], [cx + 8, 190], [cx + 30, 100], [cx - 6, 130], [cx - 28, 205], [cx + 14, 120]];
+  for (let q = 0; q < 2; q++) { const sp = pts[(Math.floor(t * 2) + q * 3) % 6]; g.fillStyle = '#fff'; g.fillRect(sp[0] - 4, sp[1] - 1, 9, 3); g.fillRect(sp[0] - 1, sp[1] - 4, 3, 9); }
 } });
-OBJECTS.push({ y: 141, draw: g => {                                                              // красные лампы на замках большой двери
-  const on = 0.5 + 0.5 * Math.sin(worldClock * 3);
-  [[5723, 24], [5837, 24], [5723, 86], [5837, 86]].forEach(p => { g.fillStyle = on > 0.4 ? '#e03030' : '#701818'; g.fillRect(p[0], p[1], 8, 4); });
-} });
-OBJECTS.push({ y: 330, draw: g => {                                                              // кадет в холле
-  if (!cadetHall) return;
-  const c = worldClock, ph = c % 7, P = cadetIdlePose(c);
-  if (ph > 5.3) { const k = Math.sin(Math.PI * (ph - 5.3) / 1.7); P.armR = { ang: -2.7 * k, dy: -k }; }   // салютует статуе
-  g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(4948, 327, 54, 4);
-  drawRig(cadetRig, 4975, 330, 3, P);
+OBJECTS.push({ y: 141, draw: g => {                                                              // светодиоды кодовых панелей и замков
+  const blink = Math.sin(worldClock * 4) > 0;
+  DOORS4.forEach((d, i) => { g.fillStyle = d.open ? '#30d060' : ((Math.sin(worldClock * 4 + i) > 0) ? '#e03030' : '#701818'); g.fillRect(d.x + 90, 80, 6, 3); });
+  [[5723, 24], [5837, 24], [5723, 86], [5837, 86]].forEach(p => { g.fillStyle = blink ? '#e03030' : '#701818'; g.fillRect(p[0], p[1], 8, 4); });
 } });
 function drawGrandGlow(camX) {
+  if (camX > 5400) return;
   if (camX < 4300) return;
   ctx.globalCompositeOperation = 'lighter';
-  let gr = ctx.createRadialGradient(FCX - camX, 190, 6, FCX - camX, 190, 240);
-  gr.addColorStop(0, 'rgba(255,215,120,0.14)'); gr.addColorStop(1, 'rgba(255,215,120,0)');
-  ctx.fillStyle = gr; ctx.fillRect(0, 0, 640, 480);
-  gr = ctx.createRadialGradient(5780 - camX, 70, 4, 5780 - camX, 70, 150);
-  gr.addColorStop(0, 'rgba(200,30,30,' + (0.12 + 0.06 * Math.sin(worldClock * 3)) + ')'); gr.addColorStop(1, 'rgba(200,30,30,0)');
+  const glow = (x, y, r, col, a) => { const gr = ctx.createRadialGradient(x - camX, y, 4, x - camX, y, r); gr.addColorStop(0, 'rgba(' + col + ',' + a + ')'); gr.addColorStop(1, 'rgba(' + col + ',0)'); ctx.fillStyle = gr; ctx.fillRect(0, 0, 640, 480); };
+  CHANDS.forEach(x => glow(x, 40, 170, '255,230,150', 0.14));
+  glow(FCX, 200, 230, '255,215,120', 0.12);
+  glow(5780, 70, 140, '230,40,40', 0.08 + 0.04 * Math.sin(worldClock * 3));
+  const bx = FCX - camX, gr = ctx.createLinearGradient(0, 0, 0, 330);                                 // луч света сверху на статую
+  gr.addColorStop(0, 'rgba(255,245,200,0.20)'); gr.addColorStop(1, 'rgba(255,245,200,0)');
+  ctx.fillStyle = gr; ctx.beginPath(); ctx.moveTo(bx - 56, 0); ctx.lineTo(bx + 56, 0); ctx.lineTo(bx + 160, 330); ctx.lineTo(bx - 160, 330); ctx.closePath(); ctx.fill();
+  ctx.globalCompositeOperation = 'source-over';
+}
+function drawDoorGlow(camX) {
+  if (doorLOpen <= 0 || camX > 4600 || camX < 3900) return;
+  ctx.globalCompositeOperation = 'lighter';
+  const gr = ctx.createRadialGradient(4520 - camX, 80, 6, 4520 - camX, 80, 190);
+  gr.addColorStop(0, 'rgba(255,236,170,' + 0.35 * doorLOpen + ')'); gr.addColorStop(1, 'rgba(255,236,170,0)');
   ctx.fillStyle = gr; ctx.fillRect(0, 0, 640, 480);
   ctx.globalCompositeOperation = 'source-over';
 }
+// ---- мотыльки света в луче ----
+for (let i = 0; i < 26; i++) motes.push({ x: FCX - 90 + rnd() * 180, y: 40 + rnd() * 280, vx: (rnd() - 0.5) * 6, vy: 2 + rnd() * 6, a: 0.3 + rnd() * 0.4 });
+
 function startHall() {
   startTrans(4880, 330, 'right', () => {
     startMusic('hall');
-    openDialog(['Ты входишь в огромный холл. Посередине — фонтан, а над ним в луче света сияет золотая статуя. По стене — четыре прохода, залитых бетоном. А на другом конце зала — исполинская гермодверь.']
-      .concat(cadetHall
-        ? [{ n: 'Кадет LaS', t: 'Я осмотрел зал — тихо. Видишь статую? Это наш командир, Дмитрий.' },
-           { n: 'Кадет LaS', t: 'Говорят, он приказал залить бетоном все проходы, кроме одного. А тот запер на четыре ключа.' },
-           { n: 'Фумо', t: 'Четыре ключа... Значит, нам надо их найти.' }]
-        : [{ n: 'Фумо', t: 'Ого... Золотая статуя, четыре залитых прохода и дверь на четыре ключа. Нам нужно найти эти ключи.' }]));
+    openDialog(['Ты входишь в главный зал — и замираешь. После заброшенных коридоров здесь всё сияет: белый мрамор, золото, знамёна LaS, а в центре — фонтан и золотая статуя в луче света.',
+      { n: 'Фумо', t: 'Так вот где жили ласники всё это время... Тут даже чище, чем снаружи!' },
+      { n: 'Фумо', t: 'Четыре двери с кодовыми замками и огромная гермодверь на четыре ключа. Нам нужно разобраться, что здесь к чему.' }]);
   });
 }
 SPOTS.push(
-  { x: 5300, y: 395, r: 85, lines: ['Золотая статуя командира с кулаком, вскинутым к потолку.', 'На постаменте табличка:', '«Великому и неповторимому командиру ЛаС Дмитрию».', 'Всё вокруг давно рассыпается, а статуя сияет, как новая.'] },
-  { x: 5430, y: 372, r: 60, lines: ['Вода в чаше застоялась и позеленела. На дне — мелочь и мусор.'] },
-  { x: 5025, y: 205, r: 60, lines: ['Проход залит бетоном до самого верха. Следы опалубки ещё видны.'] },
-  { x: 5155, y: 205, r: 60, lines: ['Ещё один заваленный проход. Бетон свежее, чем всё вокруг.'] },
-  { x: 5445, y: 205, r: 60, lines: ['Проход, замурованный целиком. Из щели торчит ржавая ручка двери.'] },
-  { x: 5575, y: 205, r: 60, lines: ['Четвёртый проход тоже залит. Похоже, выход здесь только один.'] },
-  { x: 5780, y: 215, r: 95, lines: ['Исполинская гермодверь. В её углах — четыре замка под ключи.', 'Все гнёзда пусты, лампы горят красным.', 'Похоже, дальше пока не пройти... Продолжение следует.'] },
+  { x: 5300, y: 400, r: 90, lines: ['Золотая статуя командира с кулаком, вскинутым к потолку.', 'На постаменте табличка:', '«Великому и неповторимому командиру ЛаС Дмитрию».', 'Вокруг всё безупречно: статую здесь явно полируют каждый день.'] },
+  { x: 5440, y: 385, r: 60, lines: ['Вода в фонтане кристально чистая. В ней лениво плавают золотые рыбки.'] },
+  { x: 5025, y: 205, r: 60, lines: ['Эта дверь приоткрыта. На табличке: «КПЗ».', { n: 'Фумо', t: 'Из щели тянет холодом... Заглянем?' }],
+    onDone: () => startTrans(6070, 330, 'right', () => { startMusic('kpz'); openDialog(['Створка за спиной тихо защёлкнулась.', 'Ты на пропускном пункте КПЗ.']); }) },
+  { x: 5165, y: 205, r: 60, lines: ['Резная дверь с кодовым замком. Табличка: «ОРУЖЕЙНАЯ».', 'Панель мигает красным — нужен код.'] },
+  { x: 5435, y: 205, r: 60, lines: ['Дверь с кодовым замком. Табличка: «АРХИВ».', 'Панель мигает красным — нужен код.'] },
+  { x: 5575, y: 205, r: 60, lines: ['Самая нарядная из дверей. Табличка: «ШТАБ».', 'Панель мигает красным — нужен код.'] },
+  { x: 5780, y: 215, r: 95, lines: ['Исполинская гермодверь. В её углах — четыре замка под ключи, а в центре — снежинка LaS.', 'Все гнёзда пусты, лампы горят красным.', 'Похоже, дальше пока не пройти... Продолжение следует.'] },
   { x: 4870, y: 205, r: 60, lines: ['Гермодверь, через которую ты пришёл. Створка заклинила — назад дороги нет.'] },
-  { x: 4975, y: 335, r: 70, cond: () => cadetHall, lines: ['Кадет молча смотрит на золотую статую.', { n: 'Кадет LaS', t: 'Командир Дмитрий... Ему поставили золотую статую, а нам не платили три месяца.' }] }
+  { x: 5010, y: 395, r: 55, lines: ['Белая скамья с синей обивкой. Видно, что здесь любят отдыхать.'] }
 );
+
+// ===================== КПЗ: пропускной пункт и бесконечные камеры =====================
+const KX0 = 6000, KX1 = 6800, LX0 = 7400, LX1 = 9100, LP = 800, LCELL = 160;
+let kpzSeen = false, haveKpz = false, steal = null, kDoor = null, kDoorOpen = 0, kDoorOpened = false, kDoorWalk = false;
+let loopEntered = false, inLoop = false, laps = 0, maxLaps = 0, loopMsg = 0, guardTwitch = 0, snoreT = 0;
+WALK.push([6030, 246, 6770, 396], [7500, 246, 8800, 396]);
+BLOCK.push([6330, 246, 6480, 268], [6130, 352, 6270, 370]);
+const KLAMPS = [6120, 6340, 6560, 6720];
+function kLampOn(i) { return Math.sin(worldClock * (1.9 + i * 0.8) + i * 3) > -0.65; }
+function loopLampOn(i) { return i !== 2 && Math.sin(worldClock * (1.6 + i * 0.9) + i * 2) > -0.7; }
+function resetKpz() {
+  kpzSeen = false; haveKpz = false; steal = null; kDoor = null; kDoorOpen = 0; kDoorOpened = false;
+  loopEntered = false; inLoop = false; laps = 0; maxLaps = 0; loopMsg = 0; guardTwitch = 0;
+}
+TRACKS.kpz = { bpm: 46, lead: 'sine', leadVol: 0.05, bars: [
+  { bass: 38, arp: [50, 53, 56], mel: [62, null, null, null, null, null, null, null] },
+  { bass: 37, arp: [49, 52, 56], mel: [null, null, null, null, 61, null, null, null] },
+  { bass: 36, arp: [48, 51, 55], mel: [60, null, null, null, null, null, 59, null] },
+  { bass: 37, arp: [49, 53, 56], mel: [null, null, null, null, null, null, null, null] }
+] };
+TRACKS.loop = { bpm: 38, lead: 'sine', leadVol: 0.035, bars: [
+  { bass: 33, arp: [45, 48, 51], mel: [null, null, null, null, null, null, null, null] },
+  { bass: 34, arp: [46, 49, 52], mel: [57, null, null, null, null, null, null, null] },
+  { bass: 33, arp: [45, 48, 52], mel: [null, null, null, null, 56, null, null, null] },
+  { bass: 32, arp: [44, 47, 50], mel: [null, null, null, null, null, null, null, null] }
+] };
+
+// ---- фон: пропускной пункт ----
+(function buildKpz() {
+  const g = bg.getContext('2d');
+  for (let ty = 232; ty < 400; ty += 40) for (let tx = KX0; tx < KX1; tx += 40) {
+    g.fillStyle = ((tx - KX0) / 40 + (ty - 232) / 40) % 2 ? '#2d3532' : '#272e2b'; g.fillRect(tx, ty, 40, 40);
+    g.fillStyle = '#171c1a'; g.fillRect(tx, ty, 40, 2); g.fillRect(tx, ty, 2, 40);
+  }
+  g.fillStyle = '#3c4642'; g.fillRect(KX0, 0, KX1 - KX0, 232);
+  g.fillStyle = '#323b37'; g.fillRect(KX0, 120, KX1 - KX0, 112);
+  g.fillStyle = '#242b28'; for (let x = KX0 + 20; x < KX1; x += 80) g.fillRect(x, 120, 2, 112);
+  g.fillStyle = '#4c5853'; g.fillRect(KX0, 114, KX1 - KX0, 7);
+  g.fillStyle = '#1b2220'; g.fillRect(KX0, 218, KX1 - KX0, 14);
+  g.fillStyle = '#141917'; g.fillRect(KX0, 0, KX1 - KX0, 18);
+  for (let x = KX0; x < KX1; x += 32) { g.fillStyle = (x / 32) % 2 ? '#8a7a22' : '#16191a'; g.fillRect(x, 200, 32, 8); }
+  g.fillStyle = '#0f1210'; g.fillRect(KX0, 400, KX1 - KX0, 80); g.fillStyle = '#2d3532'; g.fillRect(KX0, 400, KX1 - KX0, 8);
+  g.fillStyle = '#0b0a10'; g.fillRect(KX0 - 8, 0, 8, 480); g.fillRect(KX1, 0, 420, 480);
+  pipe(g, KX0 + 8, KX1 - 8, 44);
+  // арка назад в зал
+  g.fillStyle = '#c8a030'; g.fillRect(6014, 96, 84, 136); g.fillStyle = '#0c1210'; g.fillRect(6022, 104, 68, 128);
+  g.fillStyle = '#e8ecf4'; g.fillRect(6022, 104, 10, 128); g.fillStyle = '#d8b040'; g.fillRect(6030, 150, 2, 14);
+  // вывеска
+  g.fillStyle = '#d8d4c4'; g.fillRect(6290, 42, 220, 34); g.fillStyle = '#2a2820'; g.fillRect(6294, 46, 212, 26);
+  g.fillStyle = '#e8d870'; g.font = 'bold 15px "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('К П З', 6400, 54); g.font = 'bold 9px "Courier New", monospace'; g.fillText('ПРОПУСКНОЙ ПУНКТ', 6400, 66); g.textAlign = 'left';
+  // мониторы видеонаблюдения (рамки)
+  g.fillStyle = '#20262a'; g.fillRect(6176, 70, 112, 44);
+  [0, 1, 2].forEach(i => { g.fillStyle = '#0a0e10'; g.fillRect(6180 + i * 36, 74, 32, 36); });
+  // доска объявлений
+  g.fillStyle = '#6a5a3a'; g.fillRect(6528, 60, 96, 56); g.fillStyle = '#8a7a52'; g.fillRect(6532, 64, 88, 48);
+  [[6538, 70, 22, 18], [6566, 68, 20, 24], [6592, 72, 22, 16], [6542, 92, 18, 16], [6570, 96, 26, 12]].forEach(r => { g.fillStyle = '#e4e0cc'; g.fillRect(r[0], r[1], r[2], r[3]); g.fillStyle = '#7a7660'; g.fillRect(r[0] + 3, r[1] + 4, r[2] - 6, 2); g.fillRect(r[0] + 3, r[1] + 9, r[2] - 10, 2); });
+  g.fillStyle = '#a03030'; g.fillRect(6586, 66, 4, 4);
+  // шкафчики
+  for (let i = 0; i < 4; i++) { g.fillStyle = '#4a5a58'; g.fillRect(6128 + i * 0, 0, 0, 0); }
+  // дверь на выход (рама, ниша, считыватель)
+  g.fillStyle = '#4a5450'; g.fillRect(6694, 96, 90, 136); g.fillStyle = '#0a0f0d'; g.fillRect(6702, 104, 66, 128);
+  for (let y = 100; y < 232; y += 24) { g.fillStyle = (y / 24) % 2 ? '#8a7a22' : '#16191a'; g.fillRect(6694, y, 8, 12); g.fillRect(6768, y, 8, 12); }
+  g.fillStyle = '#2a3230'; g.fillRect(6660, 120, 26, 40); g.fillStyle = '#0a1210'; g.fillRect(6664, 124, 18, 10); g.fillStyle = '#7a8480'; g.fillRect(6668, 140, 10, 14);
+  // трещины, пятна, мусор
+  [[6060, 290, 22, 1, 1], [6240, 350, 24, -1, -1], [6470, 300, 20, 1, 1], [6600, 380, 22, -1, 1], [6150, 80, 16, 1, 1], [6700, 70, 14, -1, 1]].forEach(c => crack(g, c[0], c[1], c[2], c[3], c[4]));
+  g.fillStyle = 'rgba(60,20,20,0.35)'; g.fillRect(6520, 330, 50, 12); g.fillRect(6530, 342, 30, 8);
+  g.fillStyle = 'rgba(120,150,140,0.06)'; for (let i = 0; i < 12; i++) g.fillRect(KX0 + Math.floor(rnd() * 700), 240 + Math.floor(rnd() * 150), 60 + Math.floor(rnd() * 80), 12 + Math.floor(rnd() * 20));
+  for (let i = 0; i < 40; i++) { g.fillStyle = ['#2a322f', '#3a4440', '#586560', '#141917'][Math.floor(rnd() * 4)]; g.fillRect(KX0 + 30 + Math.floor(rnd() * 730 / 3) * 3, 244 + Math.floor(rnd() * 150 / 3) * 3, 3 + Math.floor(rnd() * 3) * 3, 3 + Math.floor(rnd() * 2) * 3); }
+})();
+// ---- фон: бесконечный коридор камер (период LP) ----
+(function buildLoop() {
+  const g = bg.getContext('2d');
+  for (let ty = 232; ty < 400; ty += 40) for (let tx = LX0; tx < LX1; tx += 40) {
+    g.fillStyle = ((tx - LX0) / 40 + (ty - 232) / 40) % 2 ? '#2b3330' : '#252c29'; g.fillRect(tx, ty, 40, 40);
+    g.fillStyle = '#161a18'; g.fillRect(tx, ty, 40, 2); g.fillRect(tx, ty, 2, 40);
+  }
+  g.fillStyle = '#39423e'; g.fillRect(LX0, 0, LX1 - LX0, 232);
+  g.fillStyle = '#2e3633'; g.fillRect(LX0, 150, LX1 - LX0, 82);
+  g.fillStyle = '#4a5651'; g.fillRect(LX0, 144, LX1 - LX0, 7);
+  g.fillStyle = '#1a201e'; g.fillRect(LX0, 218, LX1 - LX0, 14);
+  g.fillStyle = '#121614'; g.fillRect(LX0, 0, LX1 - LX0, 18);
+  g.fillStyle = '#0e1210'; g.fillRect(LX0, 400, LX1 - LX0, 80); g.fillStyle = '#2b3330'; g.fillRect(LX0, 400, LX1 - LX0, 8);
+  for (let x = LX0; x < LX1; x += LCELL) {                          // колонны между камерами
+    g.fillStyle = '#2c3431'; g.fillRect(x, 18, 14, 214); g.fillStyle = '#434d49'; g.fillRect(x + 2, 18, 3, 214);
+    g.fillStyle = '#1a201e'; g.fillRect(x + 10, 18, 4, 214);
+  }
+  for (let x = LX0; x < LX1; x += 40) { g.fillStyle = (x / 40) % 2 ? '#7a6c20' : '#16191a'; g.fillRect(x, 400, 40, 6); }
+  const decor = [[40, 300, 44, 10], [210, 350, 60, 14], [340, 280, 30, 8], [470, 370, 52, 10], [610, 310, 70, 12], [720, 360, 36, 8]];
+  for (let p = LX0; p < LX1; p += LP) {
+    g.fillStyle = 'rgba(70,24,20,0.30)'; decor.forEach(d => g.fillRect(p + d[0], d[1], d[2], d[3]));
+    g.fillStyle = 'rgba(120,150,140,0.06)'; g.fillRect(p + 90, 250, 140, 26); g.fillRect(p + 420, 330, 180, 30);
+    g.fillStyle = '#10140f'; [[150, 330], [520, 285], [690, 390]].forEach(c => { for (let k = 0; k < 7; k++) g.fillRect(p + c[0] + k * 3, c[1] + (k % 3) * 3, 3, 3); });
+    g.fillStyle = '#4a554f'; g.fillRect(p + 300, 172, 60, 4); g.fillRect(p + 300, 180, 60, 4);       // вентиляция
+    g.fillStyle = '#6a7a6a'; g.fillRect(p + 640, 160, 6, 22);                                          // ржавые потёки
+  }
+})();
+
+// ---- динамика: лампы, мониторы, спящий боец, дверь ----
+OBJECTS.push({ y: 10, draw: g => {
+  KLAMPS.forEach((x, i) => { g.fillStyle = kLampOn(i) ? '#d6e8d8' : '#3a4640'; g.fillRect(x - 32, 16, 64, 6); });
+  if (!inLoop) return;
+  const m0 = Math.floor((player.x - 420 - LX0) / 200);
+  for (let m = m0; m < m0 + 6; m++) { const i = ((m % 4) + 4) % 4; g.fillStyle = loopLampOn(i) ? '#cfe6d4' : '#323c37'; g.fillRect(LX0 + 100 + m * 200 - 32, 16, 64, 6); }
+} });
+OBJECTS.push({ y: 100, draw: g => {                                     // экраны видеонаблюдения
+  for (let i = 0; i < 3; i++) {
+    const x = 6180 + i * 36; g.fillStyle = '#0c1612'; g.fillRect(x, 74, 32, 36);
+    for (let k = 0; k < 22; k++) { g.fillStyle = Math.random() < 0.5 ? '#2c4c3c' : '#6a9a80'; g.fillRect(x + 2 + Math.floor(Math.random() * 14) * 2, 76 + Math.floor(Math.random() * 16) * 2, 3, 2); }
+    if (i === 1) { g.fillStyle = '#9acaa8'; g.fillRect(x + 4, 96 + Math.round(Math.sin(worldClock * 3) * 2), 24, 2); }
+  }
+} });
+OBJECTS.push({ y: 262, draw: g => {                                     // стол и спящий ABLIVKA
+  const t = worldClock, br = Math.sin(t * 1.6) * 1.2, tw = guardTwitch > 0 ? Math.sin(t * 40) * 2 * guardTwitch : 0;
+  g.fillStyle = '#22222a'; g.fillRect(6368, 196, 64, 46); g.fillStyle = '#34343e'; g.fillRect(6368, 196, 64, 4);
+  g.fillStyle = '#e4e8ee'; g.fillRect(6360, 206 + br, 80, 44);                                              // торс (белый камуфляж)
+  g.fillStyle = '#b4bccb'; g.fillRect(6366, 214 + br, 16, 8); g.fillRect(6414, 224 + br, 20, 8); g.fillRect(6372, 236 + br, 18, 6);
+  g.fillStyle = '#16161c'; g.fillRect(6370, 212 + br, 60, 36);                                              // разгрузка
+  g.fillStyle = '#2a2a34'; g.fillRect(6374, 232 + br, 20, 14); g.fillRect(6406, 232 + br, 20, 14); g.fillRect(6378, 216 + br, 44, 3);
+  g.fillStyle = '#cfd4d8'; g.fillRect(6382, 222 + br, 36, 8); g.fillStyle = '#16161c'; g.font = 'bold 6px "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('ABLIVKA', 6400, 226 + br); g.textAlign = 'left';
+  g.fillStyle = '#e4e8ee'; g.fillRect(6346, 238 + br, 108, 14); g.fillStyle = '#b4bccb'; g.fillRect(6366, 240 + br, 24, 4); g.fillRect(6414, 244 + br, 28, 4);   // предплечья на столе
+  g.fillStyle = '#16161c'; g.fillRect(6344, 238 + br, 12, 14); g.fillRect(6444, 238 + br, 12, 14);
+  const hy = 212 + br + tw;                                                                                  // голова на руках
+  g.fillStyle = '#17171d'; g.fillRect(6378, hy, 44, 22); g.fillRect(6382, hy - 4, 36, 6);
+  g.fillStyle = '#2a2a34'; g.fillRect(6378, hy + 16, 44, 6);
+  g.fillStyle = '#2f6fe0'; g.fillRect(6380, hy + 8, 40, 6); g.fillStyle = '#8fb8ff'; g.fillRect(6384, hy + 9, 8, 2);
+  g.fillStyle = '#0c0c10'; g.fillRect(6386, hy - 12, 10, 9); g.fillRect(6404, hy - 12, 10, 9);              // ПНВ на шлеме
+  g.fillStyle = Math.sin(t * 3) > 0 ? '#4a9aff' : '#2a5aa8'; g.fillRect(6388, hy - 11, 6, 3); g.fillRect(6406, hy - 11, 6, 3);
+  g.fillStyle = '#6a4a2a'; g.fillRect(6330, 246, 140, 14);                                                  // стол (столешница)
+  g.fillStyle = '#8a6a3a'; g.fillRect(6330, 246, 140, 3);
+  g.fillStyle = '#4a3820'; g.fillRect(6330, 260, 140, 28); g.fillStyle = '#3a2a16'; g.fillRect(6334, 264, 62, 20); g.fillRect(6404, 264, 62, 20);
+  g.fillStyle = '#d8b040'; g.fillRect(6372, 272, 56, 10); g.fillStyle = '#2a2008'; g.font = 'bold 7px "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('ABLIVKA', 6400, 277); g.textAlign = 'left';
+  g.fillStyle = '#2a1e10'; g.fillRect(6334, 288, 6, 6); g.fillRect(6460, 288, 6, 6);
+  g.fillStyle = '#cfe0d0'; g.fillRect(6338, 230, 20, 18);                                                    // банка оливок
+  g.fillStyle = '#6a7a2a'; g.fillRect(6341, 234, 14, 12); g.fillStyle = '#2a3a10'; g.fillRect(6344, 237, 3, 3); g.fillRect(6350, 240, 3, 3); g.fillRect(6345, 243, 3, 2);
+  g.fillStyle = '#d8d4c4'; g.fillRect(6338, 228, 20, 3); g.fillStyle = '#a02a2a'; g.fillRect(6341, 238, 14, 2);
+  g.fillStyle = '#e4e0cc'; g.fillRect(6448, 240, 18, 6);                                                     // бумаги
+  if (!haveKpz) {                                                                                            // пропуск на ремне
+    const sw = Math.sin(t * 1.4) * 1.2;
+    g.fillStyle = '#2a2a2a'; g.fillRect(6448, 252, 1, 12);
+    g.fillStyle = '#e8eef2'; g.fillRect(6443 + sw, 264, 12, 17); g.fillStyle = '#3a6ad0'; g.fillRect(6443 + sw, 268, 12, 4); g.fillStyle = '#c8a020'; g.fillRect(6446 + sw, 275, 5, 4);
+    if (Math.sin(t * 2.6) > 0.82) { g.fillStyle = '#fff'; g.fillRect(6454 + sw, 262, 3, 3); g.fillRect(6455 + sw, 260, 1, 7); g.fillRect(6452 + sw, 263, 7, 1); }
+  }
+  g.font = 'bold 14px "Courier New", monospace'; g.textBaseline = 'alphabetic';
+  for (let k = 0; k < 3; k++) { const u = (t * 0.4 + k * 0.33) % 1; g.fillStyle = 'rgba(210,225,255,' + (1 - u) + ')'; g.fillText('Z', 6436 + u * 22 + k * 5, 200 - u * 40); }
+} });
+OBJECTS.push({ y: 369, draw: g => {                                      // скамья для ожидающих
+  g.fillStyle = '#5a4a30'; g.fillRect(6130, 352, 140, 8); g.fillStyle = '#3a2c1a'; g.fillRect(6134, 360, 6, 10); g.fillRect(6260, 360, 6, 10);
+  g.fillStyle = '#4a3a24'; g.fillRect(6130, 340, 140, 6);
+} });
+OBJECTS.push({ y: 233, draw: g => {                                       // створка двери на выход и лампа считывателя
+  const h = Math.round(128 * (1 - kDoorOpen) / 4) * 4;
+  if (kDoorOpen > 0) { g.fillStyle = '#04070a'; g.fillRect(6702, 104, 66, 128); }
+  if (h > 0) {
+    g.fillStyle = '#2e3633'; g.fillRect(6702, 104, 66, h);
+    for (let y = 108; y < 104 + h; y += 24) { g.fillStyle = ((y - 108) / 24) % 2 ? '#8a7a22' : '#16191a'; g.fillRect(6702, y, 66, Math.min(10, 104 + h - y)); }
+    if (h > 60) { g.fillStyle = '#8a9aa4'; g.fillRect(6726, 150, 18, 18); g.fillStyle = '#14181c'; g.fillRect(6733, 150, 4, 18); g.fillRect(6726, 157, 18, 4); }
+  }
+  g.fillStyle = kDoorOpened || kDoorOpen > 0.02 ? '#30d060' : (Math.sin(worldClock * 6) > 0 ? '#e03030' : '#601818'); g.fillRect(6672, 128, 10, 5);
+} });
+// ---- коридор камер: двери, решётки, номера ----
+function drawCell(g, x, n) {
+  const v = ((n % 5) + 5) % 5, lab = 100 + n + 5 * laps;
+  g.fillStyle = '#080b0a'; g.fillRect(x + 14, 64, 132, 168);
+  g.fillStyle = '#10160f'; g.fillRect(x + 14, 64, 132, 10);
+  if (v === 0) { g.fillStyle = '#4a4034'; g.fillRect(x + 26, 150, 62, 6); g.fillRect(x + 26, 190, 62, 6); g.fillRect(x + 28, 150, 5, 82); g.fillRect(x + 82, 150, 5, 82); g.fillStyle = '#6b6a58'; g.fillRect(x + 30, 144, 54, 6); g.fillRect(x + 30, 184, 54, 6); g.fillStyle = '#3a4a5a'; g.fillRect(x + 36, 142, 20, 4); }
+  if (v === 2) { g.fillStyle = '#cfd4d8'; g.fillRect(x + 102, 192, 26, 14); g.fillRect(x + 106, 206, 18, 26); g.fillStyle = '#7a8488'; g.fillRect(x + 30, 160, 26, 10); const d = (worldClock * 70 + n * 11) % 60; g.fillStyle = '#6aa0c0'; g.fillRect(x + 42, 170 + d, 2, 4); }
+  if (v === 3) { g.fillStyle = '#6a746f'; for (let c = 0; c < 4; c++) { const bx = x + 28 + c * 24; for (let k = 0; k < 4; k++) g.fillRect(bx + k * 4, 100, 2, 14); g.fillRect(bx - 2, 106, 18, 2); } g.fillStyle = '#4a4034'; g.fillRect(x + 36, 200, 70, 6); g.fillRect(x + 38, 206, 5, 26); g.fillRect(x + 100, 206, 5, 26); }
+  if (v === 4) { const fl = Math.sin(worldClock * 14 + n) > 0.4 ? 0.20 : 0.04; g.fillStyle = 'rgba(200,230,210,' + fl + ')'; g.fillRect(x + 14, 64, 132, 168); g.fillStyle = '#4a4034'; g.fillRect(x + 34, 214, 74, 8); g.fillRect(x + 100, 190, 8, 28); g.fillStyle = '#3a1414'; g.fillRect(x + 60, 224, 40, 8); }
+  g.fillStyle = '#7b8782';
+  if (v === 1) { for (let b = 0; b < 3; b++) g.fillRect(x + 18 + b * 12, 66, 4, 164); g.fillRect(x + 14, 64, 40, 4); g.fillRect(x + 14, 228, 40, 4); g.fillStyle = '#f0f4f0'; g.fillRect(x + 56, 150, 3, 90); g.fillStyle = 'rgba(180,220,190,0.10)'; g.fillRect(x + 60, 74, 84, 158); }
+  else if (v === 4) { g.fillRect(x + 14, 64, 8, 168); g.fillRect(x + 18, 64, 3, 40); g.fillRect(x + 14, 64, 132, 4); }
+  else { for (let b = 0; b < 10; b++) g.fillRect(x + 20 + b * 12, 66, 4, 164); g.fillRect(x + 14, 64, 132, 4); g.fillRect(x + 14, 122, 132, 3); g.fillRect(x + 14, 228, 132, 4); g.fillStyle = '#3a4440'; g.fillRect(x + 118, 140, 20, 22); g.fillStyle = '#a8b0aa'; g.fillRect(x + 122, 146, 6, 6); }
+  g.fillStyle = '#d8d4c4'; g.fillRect(x + 48, 34, 64, 20); g.fillStyle = '#2a2820'; g.font = 'bold 12px "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('К-' + lab, x + 80, 44); g.textAlign = 'left';
+}
+OBJECTS.push({ y: 141, draw: g => {
+  if (!inLoop) return;
+  const n0 = Math.floor((player.x - 400 - LX0) / LCELL);
+  for (let n = n0; n < n0 + 6; n++) drawCell(g, LX0 + n * LCELL, n);
+} });
+function kHoles(hole, camX) {
+  if (player.x < 5960) return;
+  KLAMPS.forEach((x, i) => { if (kLampOn(i)) hole(x - camX, 110, 190, 0.6); });
+  if (inLoop) { const m0 = Math.floor((camX - LX0) / 200) - 1; for (let m = m0; m < m0 + 6; m++) { const i = ((m % 4) + 4) % 4; if (loopLampOn(i)) hole(LX0 + 100 + m * 200 - camX, 110, 190, 0.6); } }
+}
+function drawKGlow(camX) {
+  if (player.x < 5960) return;
+  ctx.globalCompositeOperation = 'lighter';
+  const glow = (x, y, r, a) => { const gr = ctx.createRadialGradient(x - camX, y, 4, x - camX, y, r); gr.addColorStop(0, 'rgba(150,210,160,' + a + ')'); gr.addColorStop(1, 'rgba(150,210,160,0)'); ctx.fillStyle = gr; ctx.fillRect(0, 0, 640, 480); };
+  KLAMPS.forEach((x, i) => { if (kLampOn(i)) glow(x, 24, 150, 0.09); });
+  glow(6230, 92, 90, 0.10);
+  if (inLoop) { const m0 = Math.floor((camX - LX0) / 200) - 1; for (let m = m0; m < m0 + 6; m++) { const i = ((m % 4) + 4) % 4; if (loopLampOn(i)) glow(LX0 + 100 + m * 200, 24, 150, 0.09); } }
+  ctx.globalCompositeOperation = 'source-over';
+}
+for (let i = 0; i < 30; i++) motes.push({ x: 6000 + rnd() * 800, y: 150 + rnd() * 250, vx: (rnd() - 0.5) * 4, vy: (rnd() - 0.5) * 3, a: 0.15 + rnd() * 0.25 });
+for (let i = 0; i < 50; i++) motes.push({ x: 7500 + rnd() * 1500, y: 150 + rnd() * 250, vx: (rnd() - 0.5) * 4, vy: (rnd() - 0.5) * 3, a: 0.15 + rnd() * 0.25 });
+
+SPOTS.push(
+  { x: 6420, y: 305, r: 75,
+    lines: () => haveKpz ? ['ABLIVKA сладко спит. Сны у него, видимо, оливковые.']
+      : ['Ты крадёшься к столу, стараясь не скрипнуть половицами.', 'Пропуск болтается на ремне у самой руки спящего. Главное — не разбудить.'],
+    onDone: () => { if (!haveKpz) { steal = { t: 0 }; sfx('rustle'); } } },
+  { x: 6335, y: 305, r: 45, lines: ['Банка маринованных оливок. На крышке маркером: «НЕ ТРОГАТЬ — ABLIVKA».', { n: 'Фумо', t: 'Так вот откуда позывной...' }] },
+  { x: 6230, y: 262, r: 70, lines: ['Три экрана видеонаблюдения. На всех — помехи. Рабочая только запись пустого коридора.'] },
+  { x: 6575, y: 262, r: 60, lines: ['Доска объявлений. Приказы, графики дежурств и надпись «Оливки на посту — не есть!»'] },
+  { x: 6050, y: 262, r: 55, lines: ['Арка, через которую ты пришёл. Створка защёлкнулась — обратно не выйти.'] },
+  { x: 6200, y: 385, r: 60, lines: ['Скамья для ожидающих. Видно, что здесь подолгу сидели в очереди.'] },
+  { x: 6735, y: 262, r: 70,
+    lines: () => kDoorOpened ? ['Дверь открыта. За ней тянется коридор с рядами камер.']
+      : haveKpz ? ['Ты прикладываешь пропуск ABLIVKA к считывателю. Лампа вспыхивает зелёным.']
+      : ['Считыватель мигает красным и просит пропуск.', 'Без него дверь не открыть. А пропуск — у спящего за столом.'],
+    onDone: () => { if (haveKpz && !kDoorOpened && !kDoor) { kDoor = { t: 0 }; } } }
+);
+
+function updateKpz(dt) {
+  if (inLoop) {                                                   // бесконечный коридор: перенос игрока на период
+    if (player.x > 8700) { player.x -= LP; laps++; maxLaps = Math.max(maxLaps, laps); }
+    else if (player.x < 7900) { player.x += LP; laps--; }
+  }
+  if (guardTwitch > 0) guardTwitch = Math.max(0, guardTwitch - dt * 1.6);
+  if (steal) {
+    const t = (steal.t += dt);
+    player.moving = false; player.phase = 0; player.dir = 'up'; player.x = Math.max(6395, Math.min(6445, player.x)); player.y = 300;
+    if (t > 0.8 && !steal.s1) { steal.s1 = true; sfx('rustle'); }
+    if (t > 1.5 && !steal.s2) { steal.s2 = true; guardTwitch = 1; sfx('snore'); }
+    if (t > 2.3 && !steal.s3) { steal.s3 = true; sfx('rustle'); }
+    if (t >= 3.4) {
+      steal = null; haveKpz = true; sfx('item');
+      openDialog(['Пропуск у тебя. Пальцы дрожат, но ABLIVKA даже не шелохнулся.',
+        { n: 'ABLIVKA', t: '...мм... не трогай мои оливки...' },
+        { n: 'Фумо', t: 'Фуф... я думала, сердце выпрыгнет! Ты как настоящий ниндзя!' },
+        { n: 'Фумо', t: 'Теперь к двери справа. Только тихо!' }]);
+    }
+    return true;
+  }
+  if (kDoor) {
+    const t = (kDoor.t += dt);
+    player.moving = false; player.phase = 0; player.dir = 'up';
+    if (t > 0.6 && !kDoor.b) { kDoor.b = true; sfx('beep'); }
+    if (t > 1.2 && !kDoor.d) { kDoor.d = true; sfx('door'); }
+    const k = Math.min(1, Math.max(0, (t - 1.2) / 2.2)); kDoorOpen = k * k * (3 - 2 * k);
+    if (t > 3.6) {
+      kDoor = null; kDoorOpen = 1; kDoorOpened = true; WALK.push([6712, 112, 6762, 250]);
+      openDialog(['Дверь поползла вверх. За ней — длинный коридор с рядами камер.', { n: 'Фумо', t: 'Идём... Тут как-то слишком тихо.' }]);
+    }
+    return true;
+  }
+  if (dlg) return false;
+  if (!kpzSeen && player.x > 6130 && player.x < 6800) {
+    kpzSeen = true; player.moving = false; player.phase = 0;
+    openDialog(['Тесный пропускной пункт. За столом, уткнувшись в руки, спит боец LaS в белом камуфляже.',
+      'На разгрузке нашивка: «ABLIVKA». С ремня свисает ключ-пропуск.',
+      { n: 'Фумо', t: 'ABLIVKA?.. Это он про оливку, что ли? Какой странный позывной...' },
+      { n: 'Фумо', t: 'Смотри, на столе даже банка оливок. Видимо, это судьба.' },
+      { n: 'Фумо', t: 'Он крепко спит. Давай аккуратно возьмём пропуск? Подойди к столу и нажми Z.' }]);
+    return false;
+  }
+  if (kDoorOpened && !loopEntered && player.x > 6706 && player.x < 6768 && player.y < 150) {
+    loopEntered = true;
+    startTrans(8300, 330, 'right', () => {
+      inLoop = true; startMusic('loop');
+      openDialog(['Коридор с камерами. Решётки, облупленные номера, мигающий свет.', 'Камеры пусты. Хотя тебе кажется, что кто-то дышит за решёткой.']);
+    });
+    return false;
+  }
+  if (inLoop && laps >= 2 && loopMsg === 0) {
+    loopMsg = 1; openDialog([{ n: 'Фумо', t: 'Эй... Мы же тут уже были?!' }, { n: 'Фумо', t: 'Номер камеры тот же. И трещина на стене тоже...' }]);
+  } else if (inLoop && maxLaps >= 4 && loopMsg === 1) {
+    loopMsg = 2; openDialog(['Коридор не кончается. Он просто повторяется.', { n: 'Фумо', t: 'Кажется, отсюда так просто не выйти...' }, 'Пока на этом всё. Продолжение следует...']);
+  }
+  return false;
+}
+function drawKpzHud(camX) {
+  if (haveKpz) {
+    ctx.fillStyle = '#e8eef2'; ctx.fillRect(14, 64, 24, 15); ctx.fillStyle = '#d0902a'; ctx.fillRect(14, 68, 24, 4); ctx.fillStyle = '#c8a020'; ctx.fillRect(18, 74, 6, 4);
+    ctx.fillStyle = '#ddd'; ctx.font = '14px "Courier New", monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText('ПРОПУСК КПЗ', 46, 76);
+  }
+  if (steal) {
+    const k = Math.min(1, steal.t / 3.4);
+    ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(220, 410, 200, 34);
+    ctx.fillStyle = '#fff'; ctx.fillRect(224, 414, 192, 2); 
+    ctx.font = '14px "Courier New", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = '#ddd';
+    ctx.fillText('Тише…', 320, 432);
+    ctx.fillStyle = steal.t > 1.5 && steal.t < 2.3 ? '#e05050' : '#e8d070'; ctx.fillRect(224, 438, Math.round(192 * k), 4); ctx.textAlign = 'left';
+  }
+}
 
 let last = performance.now();
 function loop(now) {
