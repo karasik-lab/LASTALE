@@ -31,6 +31,8 @@
 <p>Ходить: <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> (или стрелки) · <kbd>Z</kbd> осмотреть · <kbd>M</kbd> музыка</p>
 
 <script>
+// ОТЛАДКА: 1 — после вступления сразу спавн в главном холле (с Фумо, ломом и ключ-картой), 0 — обычное прохождение
+const DEBUG_SKIP = 0;
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 
@@ -876,7 +878,7 @@ TRACKS.ruins = { bpm: 62, lead: 'triangle', leadVol: 0.07, bars: [
   { bass: 45, arp: [57, 61, 64], mel: [64, null, 61, null, 57, null, null, null] }
 ] };
 
-const WORLD_W = 9200, WORLD_H = 480;
+const WORLD_W = 9940, WORLD_H = 480;
 const WALK = [[30, 190, 598, 455], [560, 246, 1350, 396]];
 const BLOCK = [[195, 170, 392, 266], [45, 268, 162, 312], [482, 328, 520, 347], [532, 358, 568, 375],
                [400, 370, 442, 386], [1062, 352, 1168, 384], [640, 362, 684, 380]];
@@ -1602,6 +1604,10 @@ function sfx(name) {
       case 'hatch': noise(t + 0.2, 2.4, 0.16, 'highpass', 4500, 1500, 0.6); tone('sawtooth', 48, 36, t, 2.4, 0.1); noise(t, 0.15, 0.3, 'bandpass', 800, 300, 3); tone('sine', 60, 30, t + 2.4, 0.4, 0.25); break;
       case 'shot': noise(t, 0.09, 0.3, 'highpass', 1800, 700, 0.8); tone('square', 320, 70, t, 0.1, 0.1); tone('sine', 120, 45, t, 0.12, 0.2); break;
       case 'beep': tone('square', 1200, 1200, t, 0.08, 0.06); tone('square', 1600, 1600, t + 0.11, 0.12, 0.06); break;
+      case 'quake': noise(t, 1.8, 0.25, 'lowpass', 160, 50, 1); tone('sawtooth', 55, 35, t, 1.6, 0.12); break;
+      case 'thud': noise(t, 0.3, 0.3, 'lowpass', 400, 60, 1); tone('square', 90, 40, t, 0.25, 0.18); break;
+      case 'door': noise(t, 1.2, 0.12, 'lowpass', 900, 200, 1); tone('sawtooth', 110, 70, t, 1.2, 0.05); break;
+      case 'boom': noise(t, 0.3, 0.25, 'lowpass', 2000, 300, 1); tone('square', 200, 50, t, 0.2, 0.15); break;
       case 'snore': noise(t, 0.7, 0.07, 'lowpass', 300, 120, 1); tone('sawtooth', 70, 50, t + 0.05, 0.6, 0.04); break;
       case 'rustle': noise(t, 0.35, 0.08, 'highpass', 2500, 5000, 1); noise(t + 0.12, 0.3, 0.06, 'bandpass', 3500, 2000, 2); break;
       case 'fall': {                                                    // свист ветра в шахте
@@ -1921,12 +1927,11 @@ function btWrapLines(text, maxW) {
   return out;
 }
 function boxText(text, x, y, maxW, typed) {
-  const compact = text.includes('Кадет LaS больше не хочет сражаться.');
-  const fontSize = compact ? 14 : 20;
-  const lineGap = compact ? 22 : 27;
-  ctx.font = `bold ${fontSize}px "Courier New", monospace`; ctx.fillStyle = '#fff'; ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+  let fs = 20, lines, gap;
+  for (; fs >= 10; fs--) { ctx.font = `bold ${fs}px "Courier New", monospace`; lines = btWrapLines(text, maxW); gap = Math.round(fs * 1.3); if (lines.length * gap <= 96 && lines.every(l => ctx.measureText(l).width <= maxW + 1)) break; }
+  ctx.fillStyle = '#fff'; ctx.textBaseline = 'top'; ctx.textAlign = 'left';
   let n = Math.floor(typed);
-  btWrapLines(text, maxW).forEach((ln, k) => { ctx.fillText(ln.slice(0, Math.max(0, n)), x, y + k * lineGap); n -= ln.length + 1; });
+  lines.forEach((ln, k) => { ctx.fillText(ln.slice(0, Math.max(0, n)), x, y + k * gap); n -= ln.length + 1; });
 }
 function muzzle(b) { return { x: Math.round(b.ex) + 43, y: 170 }; }
 function armed(b) { return !spareable() && !['spareTalk', 'leave', 'fade', 'winText', 'gameover', 'intro'].includes(b.st); }
@@ -1960,14 +1965,13 @@ function drawFumoPanel(b) {
   ctx.fillText('←→↑↓ / WASD  выбор', 10, 28); ctx.fillText('Z  подтвердить', 10, 40); ctx.fillText('X  назад', 10, 52);
   drawFumoAt(ctx, 86, 462 + Math.round(Math.sin(b.t * 2)), 5);
   if (b.tip) {
-    ctx.font = 'bold 13px "Courier New", monospace';
-    const lines = wrapText(b.tip.text, 136), h = lines.length * 17 + 16, y0 = 335 - h;
+    const FT = fitWrap(b.tip.text, 136, 270, 13, 9, 1.3), lines = FT.lines, h = lines.length * FT.lh + 16, y0 = 335 - h;
     ctx.fillStyle = '#8fe3ec'; ctx.fillRect(11, y0, 148, h); ctx.fillRect(8, y0 + 3, 154, h - 6);
     ctx.fillStyle = '#fff'; ctx.fillRect(14, y0 + 3, 142, h - 6); ctx.fillRect(11, y0 + 6, 148, h - 12);
     ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.moveTo(58, y0 + h - 3); ctx.lineTo(92, y0 + h - 3); ctx.lineTo(76, y0 + h + 15); ctx.closePath(); ctx.fill();
     ctx.fillStyle = '#111'; ctx.textBaseline = 'top';
     let m = Math.floor(b.tip.t);
-    lines.forEach((ln, i) => { ctx.fillText(ln.slice(0, Math.max(0, m)), 16, y0 + 8 + i * 17); m -= ln.length + 1; });
+    lines.forEach((ln, i) => { ctx.fillText(ln.slice(0, Math.max(0, m)), 16, y0 + 8 + i * FT.lh); m -= ln.length + 1; });
   }
 }
 function drawEnemyPlate(b) {
@@ -2022,12 +2026,11 @@ function drawBattle() {
   }
   // реплика врага
   if (b.bubble && (b.st === 'enemyTalk' || b.st === 'spareTalk')) {
-    ctx.font = 'bold 14px "Courier New", monospace';
-    const lines = wrapText(b.bubble.text, 130), h = lines.length * 18 + 16;
+    const FB = fitWrap(b.bubble.text, 130, 150, 14, 9, 1.3), lines = FB.lines, h = lines.length * FB.lh + 16;
     ctx.fillStyle = '#fff'; ctx.fillRect(478, 24, 148, h);
     ctx.beginPath(); ctx.moveTo(478, 50); ctx.lineTo(462, 58); ctx.lineTo(478, 66); ctx.fill();
     ctx.fillStyle = '#000'; ctx.textBaseline = 'top'; ctx.textAlign = 'left';
-    let m = Math.floor(b.bubble.t); lines.forEach((ln, i) => { ctx.fillText(ln.slice(0, Math.max(0, m)), 486, 32 + i * 18); m -= ln.length + 1; });
+    let m = Math.floor(b.bubble.t); lines.forEach((ln, i) => { ctx.fillText(ln.slice(0, Math.max(0, m)), 486, 32 + i * FB.lh); m -= ln.length + 1; });
   }
   // линия прицела и пули (рисуются поверх арены)
   const drawShots = () => {
@@ -2107,9 +2110,17 @@ function nearestSpot() {
   return best;
 }
 function resetGame() {
-  resetKpz();
+  resetKpz(); resetMaze();
   player.x = 290; player.y = 256; player.dir = 'down'; player.moving = false; player.phase = 0;
   emerge = { t: 0 }; dlg = null; shakeX = 0; leverDone = false; gateOpen = 0; alarm = null; fumoOn = false; fumoSpawned = false; fumoMet = false; lightsDone = false; blackout = 0; tele = null; lightEvent = null; hatch = null; hatchOpen = 0; cadetOut = false; cadetDefeated = false; enc = null;
+  if (DEBUG_SKIP) skipToHall();
+}
+function skipToHall() {
+  emerge = null; dlg = null; leverDone = true; gateOpen = 1; alarm = null; haveCrowbar = true; boardsBroken = true; breakT = 1; boardsMsg = true;
+  fumoOn = true; fumoSpawned = true; fumoMet = true; lightsDone = true; hallSeen = true;
+  cadetDefeated = true; battleRes = 'spare'; haveCard = true; cadetWaits = false; lMeet = true; hatchOpen = 1; doorLOpen = 1; doorLOpened = true; hallEntered = true;
+  player.x = 4880; player.y = 330; player.dir = 'right'; player.moving = false; player.phase = 0;
+  startMusic('hall');
 }
 function advanceDialog() {
   if (!dlg) return;
@@ -2121,8 +2132,9 @@ function advanceDialog() {
 addEventListener('keydown', e => {
   if (mode !== 'game' || e.repeat || !['KeyZ', 'Enter', 'Space'].includes(e.code)) return;
   e.preventDefault();
-  if (emerge || steal || kDoor) return;
+  if (emerge) return;
   if (dlg) { advanceDialog(); return; }
+  if (steal || kDoor || qs || mz.fade) return;
   const s = nearestSpot();
   if (s) openDialog(typeof s.lines === 'function' ? s.lines() : s.lines, s.onDone);
 });
@@ -2130,6 +2142,7 @@ canvas.addEventListener('pointerdown', () => { if (mode === 'game' && !emerge &&
 
 function walkable(x, y) {
   const inR = r => x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3];
+  if (x >= 9200) return mazeWalk(x, y) && !BLOCK.some(inR);
   return WALK.some(inR) && !BLOCK.some(inR) && !inDesk(x, y) && !inFountain(x, y);
 }
 function updateGame(dt) {
@@ -2186,7 +2199,7 @@ function updateGame(dt) {
     if (t > 1.8 && !doorL.snd) { doorL.snd = true; sfx('hatch'); }
     const k = Math.min(1, Math.max(0, (t - 1.8) / 2.4)); doorLOpen = k * k * (3 - 2 * k);
     if (t > 5.2) {
-      doorL = null; doorLOpen = 1; doorLOpened = true; WALK.push([4488, 112, 4552, 150]);
+      doorL = null; doorLOpen = 1; doorLOpened = true; WALK.push([4500, 186, 4540, 200]);
       if (kind === 'spare') {
         openDialog(['Гермодверь медленно открывается. Из проёма льётся тёплый свет.',
           { n: 'Кадет LaS', t: 'Дальше иди сам. Мне туда нельзя.' },
@@ -2254,7 +2267,7 @@ function updateGame(dt) {
       () => startDoorL(cadetWaits ? 'spare' : 'kill'));
     return;
   }
-  if (doorLOpened && !hallEntered && player.x > 4480 && player.x < 4560 && player.y < 138) { hallEntered = true; startHall(); return; }
+  if (doorLOpened && !hallEntered && player.x > 4500 && player.x < 4540 && player.y < 200) { hallEntered = true; startHall(); return; }
   if (!lightsDone && player.x > 2860 && player.x < 3600) { lightsDone = true; lightEvent = { t: 0 }; stopMusic(0.01); sfx('click_off'); player.moving = false; player.phase = 0; return; }
   if (fumoSpawned && !fumoMet && player.x > 3010) {
     fumoMet = true; player.moving = false; player.phase = 0;
@@ -2329,6 +2342,14 @@ function lighting(camX) {
   ctx.fillStyle = rg; ctx.fillRect(0, 0, 640, 480);
   ctx.globalCompositeOperation = 'source-over';
 }
+function fitWrap(text, maxW, maxH, fs0, fsMin, lhk) {
+  let lines, lh, fs = fs0;
+  for (; fs >= fsMin; fs--) {
+    ctx.font = 'bold ' + fs + 'px "Courier New", monospace'; lines = wrapText(text, maxW); lh = Math.round(fs * lhk);
+    if (lines.length * lh <= maxH && lines.every(l => ctx.measureText(l).width <= maxW + 1)) break;
+  }
+  return { lines, lh, fs };
+}
 function wrapText(text, maxW) {
   const out = []; let cur = '';
   for (const w of text.split(' ')) {
@@ -2349,14 +2370,16 @@ function drawDialog() {
     ctx.fillStyle = '#8fe3ec'; ctx.font = 'bold 16px "Courier New", monospace'; ctx.fillText(who, 64, 348);
     ctx.fillStyle = '#fff'; ctx.font = 'bold 22px "Courier New", monospace'; y0 = 372;
   }
-  wrapText((who ? '' : '* ') + txt, 500).forEach((ln, k) => {
-    ctx.fillText(ln.slice(0, Math.max(0, n)), 64, y0 + k * 30);
+  const F = fitWrap((who ? '' : '* ') + txt, 500, who ? 82 : 94, 22, 11, 1.36);
+  F.lines.forEach((ln, k) => {
+    ctx.fillText(ln.slice(0, Math.max(0, n)), 64, y0 + k * F.lh);
     n -= ln.length + 1;
   });
 }
 function drawGame() {
   let camX = Math.max(0, Math.min(WORLD_W - 640, Math.round(player.x - 320)));
   if (player.x > 5960 && player.x < 7000) camX = Math.max(6000, Math.min(6160, camX)); else if (player.x > 4700 && player.x <= 5960) camX = Math.min(5360, camX);
+  if (player.x >= 9200) camX = MX0 + Math.round(qShake); else if (inChase && player.x > 7300) camX = Math.max(7400, Math.min(8460, camX)) + Math.round(qShake);
   if (alarm) {
     const t = alarm.t, w = Math.min(1, Math.max(0, t - 1.2)) * (1 - Math.min(1, Math.max(0, (t - 7.2) / 1.3)));
     camX = Math.round(camX + (920 - camX) * w);
@@ -2397,8 +2420,8 @@ function drawGame() {
     ctx.fillStyle = '#e8eef2'; ctx.fillRect(14, 44, 24, 15); ctx.fillStyle = '#3a6ad0'; ctx.fillRect(14, 48, 24, 4); ctx.fillStyle = '#c8a020'; ctx.fillRect(18, 54, 6, 4);
     ctx.fillStyle = '#ddd'; ctx.font = '14px "Courier New", monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText('КЛЮЧ-КАРТА', 46, 56);
   }
-  drawKpzHud(camX);
-  if (!dlg && !emerge && !alarm && !steal && !kDoor && nearestSpot()) {
+  drawKpzHud(camX); drawMazeHud();
+  if (!dlg && !emerge && !alarm && !steal && !kDoor && !qs && !mz.fade && nearestSpot()) {
     ctx.fillStyle = '#aaa'; ctx.font = '14px "Courier New", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
     ctx.fillText('Z — осмотреть', 320, 468); ctx.textAlign = 'left';
   }
@@ -2422,7 +2445,7 @@ function drawGame() {
 // ===================== Г-образный коридор и гермодверь на ключ-карту =====================
 let battleRes = '', haveCard = false, cadetWaits = false, lMeet = false, doorL = null, doorLOpen = 0, doorLOpened = false, trans = null;
 const LAMPS3 = [3900, 4100, 4300, 4440];
-WALK.push([3770, 246, 4610, 396], [4430, 150, 4610, 246]);
+WALK.push([3770, 246, 4610, 396], [4430, 190, 4610, 246]);
 function lamp3On(i) { return Math.sin(worldClock * (2.5 + i * 0.6) + i * 4) > -0.6; }
 function startTrans(x, y, dir, after) {
   trans = { t: 0, done: false, x: x || 3810, y: y || 340, dir: dir || 'right',
@@ -2514,7 +2537,7 @@ function drawLRed(camX) {
   });
   ctx.globalCompositeOperation = 'source-over';
 }
-SPOTS.push({ x: 4520, y: 168, r: 85,
+SPOTS.push({ x: 4520, y: 196, r: 85,
   lines: () => doorLOpened ? ['Гермодверь открыта. За ней — тёплый свет. Можно войти.']
     : haveCard ? ['Гермодверь заперта. Считыватель мигает красным и просит ключ-карту.', { n: 'Фумо', t: 'Не торопись, я сейчас!' }]
     : ['Гермодверь заперта. Считыватель мигает красным и просит ключ-карту.'] });
@@ -2530,7 +2553,7 @@ TRACKS.hall = { bpm: 70, lead: 'triangle', leadVol: 0.09, bars: [
   { bass: 48, arp: [55, 60, 64], mel: [72, null, 76, null, 79, null, 76, null] },
   { bass: 40, arp: [56, 59, 64], mel: [71, null, 68, null, 64, null, null, null] }
 ] };
-function inFountain(x, y) { const u = (x - FCX) / 158, v = (y - 322) / 50; return u * u + v * v < 1; }
+function inFountain(x, y) { const u = (x - FCX) / 154, v = (y - 334) / 49; return u * u + v * v < 1; }
 const CHANDS = [4960, 5130, 5300, 5470, 5640];
 const DOORS4 = [{ x: 4990, n: 'КПЗ', open: true }, { x: 5130, n: 'ОРУЖЕЙНАЯ' }, { x: 5400, n: 'АРХИВ' }, { x: 5540, n: 'ШТАБ' }];
 
@@ -2565,12 +2588,30 @@ function ringEll(g, cx, cy, rx, ry, col) {
   g.fillStyle = col;
   for (let a = 0; a < 6.2832; a += 0.0035) g.fillRect(Math.round((cx + rx * Math.cos(a)) / 3) * 3, Math.round((cy + ry * Math.sin(a)) / 3) * 3, 3, 3);
 }
+function lasLogo(size, color) {
+  lasLogo.c = lasLogo.c || {}; const key = size + color; if (lasLogo.c[key]) return lasLogo.c[key];
+  const N = size * 4, c = document.createElement('canvas'); c.width = c.height = N; const g = c.getContext('2d'), u = N / 100;
+  g.strokeStyle = '#000'; g.fillStyle = '#000'; g.lineCap = 'butt'; g.lineJoin = 'miter';
+  g.lineWidth = 7 * u;
+  [[232, 326], [-6, 50], [66, 112], [128, 158], [180, 206]].forEach(a => { g.beginPath(); g.arc(50 * u, 50 * u, 45 * u, a[0] * Math.PI / 180, a[1] * Math.PI / 180); g.stroke(); });
+  g.beginPath(); g.moveTo(44 * u, 20 * u); g.arcTo(44 * u, 12 * u, 50 * u, 12 * u, 6 * u); g.arcTo(56 * u, 12 * u, 56 * u, 20 * u, 6 * u); g.lineTo(56 * u, 29 * u); g.lineTo(44 * u, 29 * u); g.closePath(); g.fill();
+  g.beginPath(); g.moveTo(37 * u, 36 * u); g.lineTo(63 * u, 36 * u); g.lineTo(58 * u, 56 * u); g.lineTo(57 * u, 72 * u); g.lineTo(62 * u, 92 * u); g.lineTo(38 * u, 92 * u); g.lineTo(43 * u, 72 * u); g.lineTo(42 * u, 56 * u); g.closePath(); g.fill();
+  g.lineWidth = 5 * u; g.beginPath(); g.moveTo(40 * u, 38 * u); g.lineTo(12 * u, 22 * u); g.moveTo(60 * u, 38 * u); g.lineTo(88 * u, 22 * u); g.stroke();
+  g.lineWidth = 2.6 * u; g.beginPath(); g.moveTo(40 * u, 46 * u); g.lineTo(8 * u, 46 * u); g.moveTo(60 * u, 46 * u); g.lineTo(92 * u, 46 * u); g.stroke();
+  g.lineWidth = 5 * u; g.beginPath(); g.moveTo(44 * u, 68 * u); g.lineTo(26 * u, 86 * u); g.moveTo(56 * u, 68 * u); g.lineTo(74 * u, 86 * u); g.stroke();
+  const d = g.getImageData(0, 0, N, N), a = d.data, rgb = [parseInt(color.slice(1, 3), 16), parseInt(color.slice(3, 5), 16), parseInt(color.slice(5, 7), 16)];
+  for (let i = 0; i < a.length; i += 4) { const on = a[i + 3] > 110; a[i] = rgb[0]; a[i + 1] = rgb[1]; a[i + 2] = rgb[2]; a[i + 3] = on ? 255 : 0; }
+  g.putImageData(d, 0, 0);
+  const o = document.createElement('canvas'); o.width = o.height = size; const og = o.getContext('2d'); og.imageSmoothingEnabled = true; og.drawImage(c, 0, 0, size, size);
+  const d2 = og.getImageData(0, 0, size, size), b = d2.data; for (let i = 0; i < b.length; i += 4) b[i + 3] = b[i + 3] > 100 ? 255 : 0; og.putImageData(d2, 0, 0);
+  return lasLogo.c[key] = o;
+}
+function drawLasLogo(g, cx, cy, size, color) { g.imageSmoothingEnabled = false; g.drawImage(lasLogo(size, color), Math.round(cx - size / 2), Math.round(cy - size / 2)); }
 function banner(g, x) {
   g.fillStyle = '#d8b040'; g.fillRect(x - 3, 28, 40, 4);
   g.fillStyle = '#f4f7ff'; g.fillRect(x, 32, 34, 74);
   g.fillStyle = '#2a4a9a'; g.fillRect(x, 32, 34, 3); g.fillRect(x, 32, 3, 74); g.fillRect(x + 31, 32, 3, 74); g.fillRect(x, 103, 34, 3);
-  g.fillRect(x + 16, 48, 2, 26); g.fillRect(x + 5, 60, 24, 2);
-  for (let i = -9; i <= 9; i += 2) { g.fillRect(x + 17 + i, 61 + i, 2, 2); g.fillRect(x + 17 + i, 61 - i, 2, 2); }
+  drawLasLogo(g, x + 17, 66, 28, '#2a4a9a');
   g.fillStyle = '#d8b040'; for (let i = 0; i < 6; i++) g.fillRect(x + 2 + i * 6, 106, 3, 6);
 }
 function chandelier(g, x) {
@@ -2639,8 +2680,7 @@ function ornateDoor(g, d) {
   g.fillStyle = '#d8b040'; g.fillRect(5694, 4, 172, 136); g.fillStyle = '#aeb8cc'; g.fillRect(5702, 12, 156, 128);
   g.fillStyle = '#8a96b0'; g.fillRect(5702, 12, 156, 8); g.fillRect(5702, 132, 156, 8);
   for (let x = 5712; x < 5850; x += 16) { g.fillStyle = '#d8b040'; g.fillRect(x, 14, 4, 4); g.fillRect(x, 134, 4, 4); }
-  g.fillStyle = '#2a4a9a'; g.fillRect(5758, 54, 44, 44); g.fillStyle = '#f4f7ff'; g.fillRect(5778, 58, 4, 36); g.fillRect(5762, 74, 36, 4);
-  for (let i = -12; i <= 12; i += 3) { g.fillRect(5780 + i, 76 + i, 3, 3); g.fillRect(5780 + i, 76 - i, 3, 3); }
+  g.fillStyle = '#2a4a9a'; g.fillRect(5754, 50, 52, 52); g.fillStyle = '#f4f7ff'; g.fillRect(5758, 54, 44, 44); drawLasLogo(g, 5780, 76, 40, '#2a4a9a');
   [[5712, 30], [5826, 30], [5712, 92], [5826, 92]].forEach(p => {
     g.fillStyle = '#d8b040'; g.fillRect(p[0] - 3, p[1] - 3, 28, 32); g.fillStyle = '#1a2030'; g.fillRect(p[0], p[1], 22, 26);
     g.fillStyle = '#d8b040'; g.fillRect(p[0] + 8, p[1] + 8, 6, 6); g.fillRect(p[0] + 10, p[1] + 14, 2, 8);
@@ -2751,8 +2791,8 @@ SPOTS.push(
   { x: 5300, y: 400, r: 90, lines: ['Золотая статуя командира с кулаком, вскинутым к потолку.', 'На постаменте табличка:', '«Великому и неповторимому командиру ЛаС Дмитрию».', 'Вокруг всё безупречно: статую здесь явно полируют каждый день.'] },
   { x: 5440, y: 385, r: 60, lines: ['Вода в фонтане кристально чистая. В ней лениво плавают золотые рыбки.'] },
   { x: 5025, y: 205, r: 60, lines: ['Эта дверь приоткрыта. На табличке: «КПЗ».', { n: 'Фумо', t: 'Из щели тянет холодом... Заглянем?' }],
-    onDone: () => startTrans(6070, 330, 'right', () => { startMusic('kpz'); openDialog(['Створка за спиной тихо защёлкнулась.', 'Ты на пропускном пункте КПЗ.']); }) },
-  { x: 5165, y: 205, r: 60, lines: ['Резная дверь с кодовым замком. Табличка: «ОРУЖЕЙНАЯ».', 'Панель мигает красным — нужен код.'] },
+    onDone: () => { kpzEntered = true; startTrans(6070, 330, 'right', () => { startMusic('kpz'); if (!kpzSeen) openDialog(['Дверь за спиной осталась приоткрытой.', 'Ты на пропускном пункте КПЗ.']); }); } },
+  { x: 5165, y: 205, r: 60, lines: () => haveCode ? ['Резная дверь с кодовым замком. Табличка: «ОРУЖЕЙНАЯ».', 'Ты вводишь 4719. Панель мигает зелёным — код верный!', { n: 'Фумо', t: 'Получилось! Но створка не поддаётся — замок заклинило после землетрясения...' }, 'Продолжение следует...'] : ['Резная дверь с кодовым замком. Табличка: «ОРУЖЕЙНАЯ».', 'Панель мигает красным — нужен код.'] },
   { x: 5435, y: 205, r: 60, lines: ['Дверь с кодовым замком. Табличка: «АРХИВ».', 'Панель мигает красным — нужен код.'] },
   { x: 5575, y: 205, r: 60, lines: ['Самая нарядная из дверей. Табличка: «ШТАБ».', 'Панель мигает красным — нужен код.'] },
   { x: 5780, y: 215, r: 95, lines: ['Исполинская гермодверь. В её углах — четыре замка под ключи, а в центре — снежинка LaS.', 'Все гнёзда пусты, лампы горят красным.', 'Похоже, дальше пока не пройти... Продолжение следует.'] },
@@ -2764,7 +2804,7 @@ SPOTS.push(
 const KX0 = 6000, KX1 = 6800, LX0 = 7400, LX1 = 9100, LP = 800, LCELL = 160;
 let kpzSeen = false, haveKpz = false, steal = null, kDoor = null, kDoorOpen = 0, kDoorOpened = false, kDoorWalk = false;
 let loopEntered = false, inLoop = false, laps = 0, maxLaps = 0, loopMsg = 0, guardTwitch = 0, snoreT = 0;
-WALK.push([6030, 246, 6770, 396], [7500, 246, 8800, 396]);
+WALK.push([6030, 246, 6770, 396], [7500, 246, 8800, 396], [5004, 150, 5046, 192], [6040, 190, 6072, 250]);
 BLOCK.push([6330, 246, 6480, 268], [6130, 352, 6270, 370]);
 const KLAMPS = [6120, 6340, 6560, 6720];
 function kLampOn(i) { return Math.sin(worldClock * (1.9 + i * 0.8) + i * 3) > -0.65; }
@@ -2860,7 +2900,7 @@ TRACKS.loop = { bpm: 38, lead: 'sine', leadVol: 0.035, bars: [
 // ---- динамика: лампы, мониторы, спящий боец, дверь ----
 OBJECTS.push({ y: 10, draw: g => {
   KLAMPS.forEach((x, i) => { g.fillStyle = kLampOn(i) ? '#d6e8d8' : '#3a4640'; g.fillRect(x - 32, 16, 64, 6); });
-  if (!inLoop) return;
+  if (!inLoop && !inChase) return;
   const m0 = Math.floor((player.x - 420 - LX0) / 200);
   for (let m = m0; m < m0 + 6; m++) { const i = ((m % 4) + 4) % 4; g.fillStyle = loopLampOn(i) ? '#cfe6d4' : '#323c37'; g.fillRect(LX0 + 100 + m * 200 - 32, 16, 64, 6); }
 } });
@@ -2874,6 +2914,7 @@ OBJECTS.push({ y: 100, draw: g => {                                     // эк�
 OBJECTS.push({ y: 262, draw: g => {                                     // стол и спящий ABLIVKA
   const t = worldClock, br = Math.sin(t * 1.6) * 1.2, tw = guardTwitch > 0 ? Math.sin(t * 40) * 2 * guardTwitch : 0;
   g.fillStyle = '#22222a'; g.fillRect(6368, 196, 64, 46); g.fillStyle = '#34343e'; g.fillRect(6368, 196, 64, 4);
+  if (!abGone) {
   g.fillStyle = '#e4e8ee'; g.fillRect(6360, 206 + br, 80, 44);                                              // торс (белый камуфляж)
   g.fillStyle = '#b4bccb'; g.fillRect(6366, 214 + br, 16, 8); g.fillRect(6414, 224 + br, 20, 8); g.fillRect(6372, 236 + br, 18, 6);
   g.fillStyle = '#16161c'; g.fillRect(6370, 212 + br, 60, 36);                                              // разгрузка
@@ -2887,6 +2928,7 @@ OBJECTS.push({ y: 262, draw: g => {                                     // ст�
   g.fillStyle = '#2f6fe0'; g.fillRect(6380, hy + 8, 40, 6); g.fillStyle = '#8fb8ff'; g.fillRect(6384, hy + 9, 8, 2);
   g.fillStyle = '#0c0c10'; g.fillRect(6386, hy - 12, 10, 9); g.fillRect(6404, hy - 12, 10, 9);              // ПНВ на шлеме
   g.fillStyle = Math.sin(t * 3) > 0 ? '#4a9aff' : '#2a5aa8'; g.fillRect(6388, hy - 11, 6, 3); g.fillRect(6406, hy - 11, 6, 3);
+  }
   g.fillStyle = '#6a4a2a'; g.fillRect(6330, 246, 140, 14);                                                  // стол (столешница)
   g.fillStyle = '#8a6a3a'; g.fillRect(6330, 246, 140, 3);
   g.fillStyle = '#4a3820'; g.fillRect(6330, 260, 140, 28); g.fillStyle = '#3a2a16'; g.fillRect(6334, 264, 62, 20); g.fillRect(6404, 264, 62, 20);
@@ -2935,22 +2977,25 @@ function drawCell(g, x, n) {
   g.fillStyle = '#d8d4c4'; g.fillRect(x + 48, 34, 64, 20); g.fillStyle = '#2a2820'; g.font = 'bold 12px "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('К-' + lab, x + 80, 44); g.textAlign = 'left';
 }
 OBJECTS.push({ y: 141, draw: g => {
-  if (!inLoop) return;
+  if (!inLoop && !inChase) return;
   const n0 = Math.floor((player.x - 400 - LX0) / LCELL);
   for (let n = n0; n < n0 + 6; n++) drawCell(g, LX0 + n * LCELL, n);
 } });
 function kHoles(hole, camX) {
   if (player.x < 5960) return;
   KLAMPS.forEach((x, i) => { if (kLampOn(i)) hole(x - camX, 110, 190, 0.6); });
-  if (inLoop) { const m0 = Math.floor((camX - LX0) / 200) - 1; for (let m = m0; m < m0 + 6; m++) { const i = ((m % 4) + 4) % 4; if (loopLampOn(i)) hole(LX0 + 100 + m * 200 - camX, 110, 190, 0.6); } }
+  if (player.x >= 9200) { if (mz.id === MZ_T) { hole(MX0 + 440 + Math.sin(worldClock * 1.7) * 14 - camX, 120, 230, 0.7); hole(MX0 + 500 - camX, 270, 120, 0.3); } else { [0, 1].forEach(i => { if (mzLamp(i)) hole(MX0 + 160 + i * 320 - camX, 110, 190, 0.55); }); if (mz.id === MZ_PR && !abGone) hole(MX0 + MZ_SLOTS[PR_SLOT] + 50 - camX, 180, 90, 0.75); } }
+  if (inLoop || inChase) { const m0 = Math.floor((camX - LX0) / 200) - 1; for (let m = m0; m < m0 + 6; m++) { const i = ((m % 4) + 4) % 4; if (loopLampOn(i)) hole(LX0 + 100 + m * 200 - camX, 110, 190, 0.6); } }
 }
 function drawKGlow(camX) {
   if (player.x < 5960) return;
   ctx.globalCompositeOperation = 'lighter';
   const glow = (x, y, r, a) => { const gr = ctx.createRadialGradient(x - camX, y, 4, x - camX, y, r); gr.addColorStop(0, 'rgba(150,210,160,' + a + ')'); gr.addColorStop(1, 'rgba(150,210,160,0)'); ctx.fillStyle = gr; ctx.fillRect(0, 0, 640, 480); };
   KLAMPS.forEach((x, i) => { if (kLampOn(i)) glow(x, 24, 150, 0.09); });
+  if (player.x >= 9200) { if (mz.id === MZ_T) { glow(MX0 + 440 + Math.sin(worldClock * 1.7) * 14, 76, 170, 0.14); glow(MX0 + 500, 270, 150, 0.16 * gasK); } else { [0, 1].forEach(i => { if (mzLamp(i)) glow(MX0 + 160 + i * 320, 24, 150, 0.09); }); if (mz.id === MZ_PR && !abGone) glow(MX0 + MZ_SLOTS[PR_SLOT] + 50, 130, 80, 0.12); } }
+  if (inChase && chase && chase.state === 'run') { ctx.fillStyle = 'rgba(255,0,0,' + (0.03 + 0.03 * Math.sin(worldClock * 8)) + ')'; ctx.fillRect(0, 0, 640, 480); }
   glow(6230, 92, 90, 0.10);
-  if (inLoop) { const m0 = Math.floor((camX - LX0) / 200) - 1; for (let m = m0; m < m0 + 6; m++) { const i = ((m % 4) + 4) % 4; if (loopLampOn(i)) glow(LX0 + 100 + m * 200, 24, 150, 0.09); } }
+  if (inLoop || inChase) { const m0 = Math.floor((camX - LX0) / 200) - 1; for (let m = m0; m < m0 + 6; m++) { const i = ((m % 4) + 4) % 4; if (loopLampOn(i)) glow(LX0 + 100 + m * 200, 24, 150, 0.09); } }
   ctx.globalCompositeOperation = 'source-over';
 }
 for (let i = 0; i < 30; i++) motes.push({ x: 6000 + rnd() * 800, y: 150 + rnd() * 250, vx: (rnd() - 0.5) * 4, vy: (rnd() - 0.5) * 3, a: 0.15 + rnd() * 0.25 });
@@ -2958,22 +3003,23 @@ for (let i = 0; i < 50; i++) motes.push({ x: 7500 + rnd() * 1500, y: 150 + rnd()
 
 SPOTS.push(
   { x: 6420, y: 305, r: 75,
-    lines: () => haveKpz ? ['ABLIVKA сладко спит. Сны у него, видимо, оливковые.']
+    lines: () => abGone ? ['Стул пуст. На столе остались только банка оливок и вмятина в столешнице.'] : haveKpz ? ['ABLIVKA сладко спит. Сны у него, видимо, оливковые.']
       : ['Ты крадёшься к столу, стараясь не скрипнуть половицами.', 'Пропуск болтается на ремне у самой руки спящего. Главное — не разбудить.'],
     onDone: () => { if (!haveKpz) { steal = { t: 0 }; sfx('rustle'); } } },
   { x: 6335, y: 305, r: 45, lines: ['Банка маринованных оливок. На крышке маркером: «НЕ ТРОГАТЬ — ABLIVKA».', { n: 'Фумо', t: 'Так вот откуда позывной...' }] },
   { x: 6230, y: 262, r: 70, lines: ['Три экрана видеонаблюдения. На всех — помехи. Рабочая только запись пустого коридора.'] },
   { x: 6575, y: 262, r: 60, lines: ['Доска объявлений. Приказы, графики дежурств и надпись «Оливки на посту — не есть!»'] },
-  { x: 6050, y: 262, r: 55, lines: ['Арка, через которую ты пришёл. Створка защёлкнулась — обратно не выйти.'] },
+  { x: 6050, y: 262, r: 55, lines: ['Арка ведёт обратно в главный зал. Можно вернуться тем же путём.'] },
   { x: 6200, y: 385, r: 60, lines: ['Скамья для ожидающих. Видно, что здесь подолгу сидели в очереди.'] },
   { x: 6735, y: 262, r: 70,
-    lines: () => kDoorOpened ? ['Дверь открыта. За ней тянется коридор с рядами камер.']
+    lines: () => abStuck ? ['ABLIVKA застрял в проёме намертво. Обратно в КПЗ не пройти.'] : kDoorOpened ? ['Дверь открыта. За ней тянется коридор с рядами камер.']
       : haveKpz ? ['Ты прикладываешь пропуск ABLIVKA к считывателю. Лампа вспыхивает зелёным.']
       : ['Считыватель мигает красным и просит пропуск.', 'Без него дверь не открыть. А пропуск — у спящего за столом.'],
     onDone: () => { if (haveKpz && !kDoorOpened && !kDoor) { kDoor = { t: 0 }; } } }
 );
 
 function updateKpz(dt) {
+  if (updateMaze(dt)) return true;
   if (inLoop) {                                                   // бесконечный коридор: перенос игрока на период
     if (player.x > 8700) { player.x -= LP; laps++; maxLaps = Math.max(maxLaps, laps); }
     else if (player.x < 7900) { player.x += LP; laps--; }
@@ -3001,7 +3047,7 @@ function updateKpz(dt) {
     if (t > 1.2 && !kDoor.d) { kDoor.d = true; sfx('door'); }
     const k = Math.min(1, Math.max(0, (t - 1.2) / 2.2)); kDoorOpen = k * k * (3 - 2 * k);
     if (t > 3.6) {
-      kDoor = null; kDoorOpen = 1; kDoorOpened = true; WALK.push([6712, 112, 6762, 250]);
+      kDoor = null; kDoorOpen = 1; kDoorOpened = true; WALK.push([6714, 190, 6756, 250]);
       openDialog(['Дверь поползла вверх. За ней — длинный коридор с рядами камер.', { n: 'Фумо', t: 'Идём... Тут как-то слишком тихо.' }]);
     }
     return true;
@@ -3016,12 +3062,9 @@ function updateKpz(dt) {
       { n: 'Фумо', t: 'Он крепко спит. Давай аккуратно возьмём пропуск? Подойди к столу и нажми Z.' }]);
     return false;
   }
-  if (kDoorOpened && !loopEntered && player.x > 6706 && player.x < 6768 && player.y < 150) {
+  if (kDoorOpened && !loopEntered && !abStuck && player.x > 6714 && player.x < 6756 && player.y < 200) {
     loopEntered = true;
-    startTrans(8300, 330, 'right', () => {
-      inLoop = true; startMusic('loop');
-      openDialog(['Коридор с камерами. Решётки, облупленные номера, мигающий свет.', 'Камеры пусты. Хотя тебе кажется, что кто-то дышит за решёткой.']);
-    });
+    startTrans(MX0 + 320, 300, 'down', () => { startMusic('loop'); mz.id = 0; mz.fade = null; if (!mazeVisited) { mazeVisited = true; openDialog(['Длинный коридор камер. Решётки, облупленные номера, мигающий свет.', { n: 'Фумо', t: 'Здесь можно потеряться... Держимся вместе.' }, 'Из коридора ведут проходы во все стороны.']); } });
     return false;
   }
   if (inLoop && laps >= 2 && loopMsg === 0) {
@@ -3046,6 +3089,1154 @@ function drawKpzHud(camX) {
   }
 }
 
+// ================= КПЗ-2: лабиринт камер, допрос, бой с КСС, погоня ABLIVKA =================
+const MX0 = 9300;
+let gasK = 1, valveOff = false, valveAng = 0, mwaCut = false, prTalk = 0, intDeb = [], intDust = [], intBroken = false, abGone = false, ab = null, trail = [], abStuck = null, stuckRect = null, mazeVisited = false, lostTold = false, inChase = false, chase = null, qs = null, haveCode = false, intSeen = false, kssGone = false, mwaFree = false, mwaX = 470, kpzEntered = false, chaseObs = [], mzSteps = 0, qShake = 0, arrowTold = false, kssRes = '';
+const mz = { id: 0, fade: null };
+function resetMaze() {
+  gasK = 1; valveOff = false; valveAng = 0; mwaCut = false; prTalk = 0; intDeb = []; intDust = []; intBroken = false; abGone = false; ab = null; trail = []; abStuck = null; if (stuckRect) { const k = BLOCK.indexOf(stuckRect); if (k >= 0) BLOCK.splice(k, 1); stuckRect = null; } if (MZG[MZ_T]) delete MZG[MZ_T].E;
+  mazeVisited = false; lostTold = false;
+  inChase = false; chase = null; qs = null; haveCode = false; intSeen = false; kssGone = false; mwaFree = false; mwaX = 470; kpzEntered = false; mzSteps = 0; qShake = 0; arrowTold = false; kssRes = '';
+  chaseObs.forEach(o => { const i = BLOCK.indexOf(o.r); if (i >= 0) BLOCK.splice(i, 1); }); chaseObs = [];
+  mz.id = 0; mz.fade = null;
+}
+const MZ_N = 14, MZ_T = 13, MZDIR = ['N', 'E', 'S', 'W'], MZOPP = { N: 'S', S: 'N', E: 'W', W: 'E' }, MZGL = { N: '↑', E: '→', S: '↓', W: '←' };
+let MZG = [], mzDist = [], MZ_FAR = 1;
+(function genMaze() {
+  let seed = 23; const rr = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let att = 0; att < 80000; att++) {
+    const has = [], g = []; let ok = true;
+    for (let i = 0; i < MZ_N; i++) { has[i] = {}; MZDIR.forEach(d => { has[i][d] = rr() < 0.62; }); }
+    has[0] = { N: false, E: true, S: false, W: false }; has[MZ_T] = { N: false, E: false, S: false, W: true };
+    for (let i = 1; i < MZ_N - 1; i++) { let cnt = 0; MZDIR.forEach(d => { if (has[i][d]) cnt++; }); if (cnt < 2) ok = false; }
+    if (!ok) continue;
+    for (let i = 0; i < MZ_N && ok; i++) {
+      g[i] = {};
+      MZDIR.forEach(d => {
+        if (!ok || !has[i][d]) return;
+        const cand = []; for (let j = 0; j < MZ_N; j++) if (j !== i && has[j][MZOPP[d]]) cand.push(j);
+        if (!cand.length) { ok = false; return; }
+        g[i][d] = cand[Math.floor(rr() * cand.length)];
+      });
+    }
+    if (!ok) continue;
+    const dist = new Array(MZ_N).fill(-1); dist[0] = 0; const q = [0];
+    while (q.length) { const a = q.shift(); MZDIR.forEach(d => { const b = g[a][d]; if (b !== undefined && dist[b] < 0) { dist[b] = dist[a] + 1; q.push(b); } }); }
+    if (dist.filter(x => x >= 0).length < 12 || dist[MZ_T] < 4 || dist[MZ_T] > 6) continue;
+    const d0 = new Array(MZ_N).fill(99); d0[0] = 0;
+    for (let k = 0; k < MZ_N; k++) for (let i = 0; i < MZ_N; i++) MZDIR.forEach(d => { const b = g[i][d]; if (b !== undefined && d0[b] + 1 < d0[i]) d0[i] = d0[b] + 1; });
+    let far = -1; for (let j = 1; j < MZ_T; j++) if (has[j].W && d0[j] < 99 && (far < 0 || d0[j] > d0[far])) far = j;
+    if (far < 0 || d0[far] < 5 || d0[far] > 14 || d0.filter(x => x < 99).length < 6) continue;
+    MZG = g; MZ_FAR = far; break;
+  }
+  mzDist = new Array(MZ_N).fill(99); mzDist[MZ_T] = 0;
+  for (let k = 0; k < MZ_N; k++) for (let i = 0; i < MZ_N; i++) MZDIR.forEach(d => { const b = MZG[i] && MZG[i][d]; if (b !== undefined && mzDist[b] + 1 < mzDist[i]) mzDist[i] = mzDist[b] + 1; });
+})();
+function mzHas(d, id) { id = id === undefined ? mz.id : id; return (d === 'W' && id === 0) || !!(MZG[id] && MZG[id][d] !== undefined); }
+function mzArrow(id) {
+  let best = null, bd = 1e9;
+  MZDIR.forEach(d => { const b = MZG[id] && MZG[id][d]; if (b !== undefined && mzDist[b] < bd) { bd = mzDist[b]; best = [0, 0, MZGL[d]]; } });
+  return best;
+}
+function mazeWalk(x, y) {
+  const lx = x - MX0, id = mz.id;
+  const inR = (a, b, w, h) => lx >= a && lx <= w && y >= b && y <= h;
+  let ok = inR(36, 246, 604, 396);
+  if (!ok && mzHas('W') && inR(-6, 290, 60, 396)) ok = true;
+  if (!ok && mzHas('E') && inR(580, 290, 646, 396)) ok = true;
+  if (!ok && mzHas('N') && inR(298, 190, 342, 250)) ok = true;
+  if (!ok && mzHas('S') && inR(294, 390, 346, 464)) ok = true;
+  if (!ok) return false;
+  if (id === MZ_T) {
+    if (!mwaFree && inR(440, 250, 506, 346)) return false;
+    if (!kssGone && inR(348, 250, 414, 346)) return false;
+    if (inR(96, 250, 224, 282)) return false;
+  }
+  return true;
+}
+function mzLamp(i) { const seed = (mz.id % 5) * 5 + 2; return Math.sin(worldClock * (1.3 + ((seed + i) % 5) * 0.6) + seed * 2 + i) > ((seed + i) % 3 === 0 ? 0.35 : -0.55); }
+
+// ---- базовый фон комнаты лабиринта ----
+(function buildMaze() {
+  const g = bg.getContext('2d'), X = MX0;
+  for (let ty = 232; ty < 400; ty += 40) for (let tx = X; tx < X + 640; tx += 40) {
+    g.fillStyle = ((tx - X) / 40 + (ty - 232) / 40) % 2 ? '#2b3330' : '#252c29'; g.fillRect(tx, ty, 40, 40);
+    g.fillStyle = '#161a18'; g.fillRect(tx, ty, 40, 2); g.fillRect(tx, ty, 2, 40);
+  }
+  g.fillStyle = '#39423e'; g.fillRect(X, 0, 640, 232);
+  g.fillStyle = '#2e3633'; g.fillRect(X, 150, 640, 82);
+  g.fillStyle = '#4a5651'; g.fillRect(X, 144, 640, 7);
+  g.fillStyle = '#1a201e'; g.fillRect(X, 218, 640, 14);
+  g.fillStyle = '#121614'; g.fillRect(X, 0, 640, 18);
+  g.fillStyle = '#0e1210'; g.fillRect(X, 400, 640, 80); g.fillStyle = '#2b3330'; g.fillRect(X, 400, 640, 8);
+  for (let x = X; x < X + 640; x += 32) { g.fillStyle = (x / 32) % 2 ? '#7a6c20' : '#16191a'; g.fillRect(x, 400, 32, 6); }
+  pipe(g, X + 8, X + 632, 40);
+  for (let i = 0; i < 10; i++) crack(g, X + 40 + Math.floor(rnd() * 560), 260 + Math.floor(rnd() * 120), 14 + Math.floor(rnd() * 10), rnd() < 0.5 ? 1 : -1, 1);
+})();
+
+function Rr(g, x, y, w, h, c) { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); }
+function mzCell(g, x, v, label) {
+  const w = 100, y0 = 112, h = 120;
+  Rr(g, x, y0, w, h, '#05080a'); Rr(g, x, y0, w, 8, '#0e1411');
+  if (v === 0) { Rr(g, x + 10, 176, 62, 5, '#4a4034'); Rr(g, x + 12, 181, 4, 51, '#3a3228'); Rr(g, x + 66, 181, 4, 51, '#3a3228'); Rr(g, x + 14, 170, 54, 6, '#6b6a58'); Rr(g, x + 16, 168, 18, 3, '#3a4a5a'); }
+  if (v === 1) { Rr(g, x + 66, 196, 22, 12, '#cfd4d8'); Rr(g, x + 69, 208, 16, 24, '#cfd4d8'); Rr(g, x + 10, 150, 20, 8, '#7a8488'); const d = (worldClock * 70 + x) % 56; Rr(g, x + 18, 158 + d, 2, 4, '#6aa0c0'); }
+  if (v === 2) { for (let c = 0; c < 4; c++) for (let k = 0; k < 4; k++) Rr(g, x + 12 + c * 20 + k * 4, 140, 2, 14, '#6a746f'); Rr(g, x + 12, 146, 78, 2, '#6a746f'); Rr(g, x + 14, 210, 60, 6, '#4a4034'); Rr(g, x + 16, 216, 5, 16, '#3a3228'); Rr(g, x + 66, 216, 5, 16, '#3a3228'); }
+  if (v === 3) { const bl = Math.sin(worldClock * 0.8 + x) > 0.93; Rr(g, x + 38, 150, 20, 76, '#0b0f12'); Rr(g, x + 40, 142, 16, 14, '#0b0f12'); if (!bl) { Rr(g, x + 42, 146, 3, 3, '#e8eef2'); Rr(g, x + 51, 146, 3, 3, '#e8eef2'); } }
+  if (v === 4) { const fl = Math.sin(worldClock * 14 + x) > 0.4 ? 0.2 : 0.04; Rr(g, x, y0, w, h, 'rgba(200,230,210,' + fl + ')'); Rr(g, x + 14, 222, 66, 8, '#4a4034'); Rr(g, x + 70, 200, 8, 26, '#4a4034'); Rr(g, x + 40, 226, 38, 6, '#3a1414'); }
+  const bars = '#7b8782';
+  if (v === 3) { for (let b = 0; b < 3; b++) Rr(g, x + 6 + b * 12, y0, 4, h, bars); Rr(g, x + 78, y0, 4, h, bars); Rr(g, x + 90, y0, 4, h, bars); Rr(g, x + 4, y0, 92, 4, bars); Rr(g, x + 4, y0 + h - 4, 92, 4, bars); }
+  else { for (let b = 0; b < 8; b++) Rr(g, x + 6 + b * 12, y0, 4, h, bars); Rr(g, x + 2, y0, 96, 4, bars); Rr(g, x + 2, y0 + 56, 96, 3, bars); Rr(g, x + 2, y0 + h - 4, 96, 4, bars); }
+  Rr(g, x + 22, 90, 56, 16, '#d8d4c4'); g.fillStyle = '#2a2820'; g.font = 'bold 11px "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(label, x + 50, 98); g.textAlign = 'left';
+}
+const MZ_SLOTS = [52, 168, 372, 488];
+Object.assign(PAL, { V: '#26365a', U: '#3a5080', X: '#e8e4d8', x: '#9a968a', O: '#7ad0ff' });
+const SR_HEAD = [
+  C('KK.KK.KK'), C('KO.KO.KO'), C('KKKKKKKKKKKK'), C('KKKKKKKKKKKKKK'),
+  C('KBBBBBBBBBBK'), C('KbBBBBBBBBbK'), C('KXXXXxxXXXXK'), C('KXxXxXXxXxXK'), C('KXXXXXXXXK'), C('KKKKKK')
+];
+const SR_TORSO = [
+  R('VVV', 'KKKKKKKKKK', 'VVV'),
+  R('VUV', 'KGKbKKXKGK', 'VUV'),
+  R('KKK', 'KGGKKKKGGK', 'KKK'),
+  R('KKK', 'KGGKKKKGGK', 'KKK'),
+  R('VVV', 'KKKKKKKKKK', 'VVV'),
+  R('VUV', 'KGGGKKGGGK', 'UVV'),
+  R('VVV', 'KGGGKKGGGK', 'VVV'),
+  R('UVV', 'KKKKKKKKKK', 'VUV'),
+  R('KKK', 'KGGKKKKGGK', 'KKK'),
+  R('KKK', 'VVVVVVVVVV', 'KKK')
+];
+LEG.srFront = ['VUVVV', 'VVVUV', 'KKKKK', 'VVUVV', 'KGGGK', 'KGKGK', 'VUVVV', 'KKKKK', 'KKKKK'];
+legImg.srFront = toCanvas(LEG.srFront);
+const srRig = buildRigC([...SR_HEAD, ...SR_TORSO], 'srFront', 'srFront');
+let MZ_PR = 1, PR_SLOT = 0;
+(function pickPrisoner() {
+  const seen = { 0: 1 }, q = [0];
+  while (q.length) { const a = q.shift(); MZDIR.forEach(d => { const b = MZG[a] && MZG[a][d]; if (b !== undefined && !seen[b]) { seen[b] = 1; q.push(b); } }); }
+  const c = []; for (let i = 1; i < MZ_T; i++) if (seen[i] && i !== MZ_FAR) c.push(i);
+  if (c.length) MZ_PR = c[Math.floor(Math.random() * c.length)];
+  PR_SLOT = Math.floor(Math.random() * MZ_SLOTS.length);
+})();
+function drawPrCell(g, x, label) {
+  const y0 = 112, h = 120, t = worldClock, here = !abGone;
+  Rr(g, x, y0, 100, h, '#05080a'); Rr(g, x, y0, 100, 8, '#0e1411'); Rr(g, x, 222, 100, 10, '#0b0f0d');
+  Rr(g, x + 84, 176, 10, 30, '#b8bcb8'); Rr(g, x + 84, 176, 10, 3, '#d8dcd8');          // параша: бачок
+  Rr(g, x + 62, 204, 30, 6, '#d8dcd8'); Rr(g, x + 65, 210, 24, 12, '#b8bcb8'); Rr(g, x + 70, 222, 14, 8, '#9aa09a');
+  Rr(g, x + 68, 206, 18, 3, '#2a2a22'); Rr(g, x + 66, 214, 4, 3, '#6a5a2a'); Rr(g, x + 82, 216, 5, 3, '#6a5a2a');
+  if (here) {
+    const sc = Math.sin(t * 11), cx = x + 34, feet = 228, s = 3;
+    const P = { rot: 0.16, body: { dx: sc * 0.2, dy: Math.abs(sc) * 0.4 }, armL: { ang: 0.12 }, armR: { ang: -0.95 + sc * 0.22 } };
+    drawRig(srRig, cx, feet, s, P);
+    ctx.save(); ctx.translate(cx, feet - 15 * s); ctx.rotate(P.rot); ctx.translate(-9 * s, -14 * s);
+    ctx.translate((15.5 + P.body.dx) * s, (10.5 + P.body.dy) * s); ctx.rotate(P.armR.ang);
+    ctx.fillStyle = '#b8c0c8'; ctx.fillRect(-1, 9 * s, 2, 13); ctx.fillStyle = '#dfe4ea'; ctx.fillRect(-3, 9 * s + 13, 6, 2); ctx.fillRect(-3, 9 * s + 15, 1, 4); ctx.fillRect(-1, 9 * s + 15, 1, 4); ctx.fillRect(1, 9 * s + 15, 1, 4);
+    ctx.restore();
+    if (Math.sin(t * 3.3) > 0.6) { g.fillStyle = '#f2f6ff'; const sx = x + 70 + Math.round(Math.sin(t * 7) * 6), sy = 202; g.fillRect(sx, sy - 3, 1, 7); g.fillRect(sx - 3, sy, 7, 1); }
+    for (let i = 0; i < 2; i++) { const u = (t * 1.1 + i * 0.5) % 1; g.fillStyle = 'rgba(150,200,255,' + (1 - u) + ')'; g.fillRect(Math.round(cx - 12 + i * 22), Math.round(148 + u * 16), 2, 3); }
+  } else { Rr(g, x + 30, 226, 12, 2, '#b8c0c8'); Rr(g, x + 42, 225, 5, 4, '#dfe4ea'); }
+  const bars = '#7b8782';
+  for (let b = 0; b < 8; b++) Rr(g, x + 6 + b * 12, y0, 4, h, bars); Rr(g, x + 2, y0, 96, 4, bars); Rr(g, x + 2, y0 + 56, 96, 3, bars); Rr(g, x + 2, y0 + h - 4, 96, 4, bars);
+  Rr(g, x + 22, 90, 56, 16, '#d8d4c4'); g.fillStyle = '#2a2820'; g.font = 'bold 11px "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(label, x + 50, 98); g.textAlign = 'left';
+}
+SPOTS.push({ get x() { return MX0 + MZ_SLOTS[PR_SLOT] + 50; }, y: 214, r: 70, cond: () => player.x >= 9200 && mz.id === MZ_PR && !mz.fade,
+  lines: () => abGone ? ['Камера пуста. Рядом с парашей лежит одинокая вилка.', { n: 'Фумо', t: 'Сбежал... или его забрали. Не думай об этом — беги!' }]
+    : prTalk++ ? [{ n: 'Суренков', t: 'Уходите... Мне ещё полировать. Он проверит.' }]
+    : ['За решёткой боец в синем камуфляже и маске-черепе стоит на коленях у параши... и драит её вилкой.',
+      { n: 'Фумо', t: '...Это сейчас реально происходит?' },
+      'Ты спрашиваешь, зачем он это делает.',
+      { n: 'Суренков', t: '...Он меня заставил.' },
+      { n: 'Фумо', t: 'Оливка?' },
+      { n: 'Суренков', t: 'НЕ НАЗЫВАЙ ЕГО ТАК!!! ОН УСЛЫШИТ!!!' },
+      'Боец вздрагивает, оглядывается на дверь и скребёт ещё усерднее.',
+      { n: 'Фумо', t: '...Ладно. Оставим его. Тут нам не помогут.' }] });
+function drawMazeRoom(g) {
+  const id = mz.id, vis = id % 5, c = vis % 4, r = vis > 3 ? 1 : 0, X = MX0, seed = c * 5 + r * 11 + 2, N = mzHas('N'), S = mzHas('S'), E = mzHas('E'), W = mzHas('W'), isInt = id === MZ_T;
+  const dark = '#07090a', yel = '#c8a030';
+  Rr(g, X + 296, 20, 48, 20, '#d8d4c4'); g.fillStyle = '#2a2820'; g.font = 'bold 12px "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(isInt ? 'ДОПРОС' : 'БЛОК ' + 'АБВГ'[c] + '-' + (r + 1), X + 320, 30); g.textAlign = 'left';
+  if (!W) { Rr(g, X, 18, 30, 214, '#222927'); Rr(g, X + 28, 18, 4, 214, '#12171a'); Rr(g, X, 232, 36, 168, '#0e1210'); }
+  else { Rr(g, X, 96, 34, 136, dark); Rr(g, X, 96, 34, 4, yel); Rr(g, X + 30, 96, 4, 136, yel); if (id === 0) { Rr(g, X + 40, 62, 66, 18, '#124a22'); g.fillStyle = '#7dffa0'; g.font = 'bold 11px "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('← ВЫХОД', X + 73, 71); g.textAlign = 'left'; } }
+  if (!E) { Rr(g, X + 610, 18, 30, 214, '#222927'); Rr(g, X + 608, 18, 4, 214, '#12171a'); Rr(g, X + 604, 232, 36, 168, '#0e1210'); }
+  else { Rr(g, X + 606, 96, 34, 136, dark); Rr(g, X + 606, 96, 34, 4, yel); Rr(g, X + 606, 96, 4, 136, yel); }
+  if (N) { Rr(g, X + 280, 96, 80, 136, yel); Rr(g, X + 286, 102, 68, 130, dark); for (let y = 102; y < 232; y += 22) { Rr(g, X + 280, y, 6, 11, '#16191a'); Rr(g, X + 354, y, 6, 11, '#16191a'); } }
+  if (S) { Rr(g, X + 280, 400, 80, 80, dark); Rr(g, X + 278, 400, 4, 80, yel); Rr(g, X + 358, 400, 4, 80, yel); }
+  if (!isInt) {
+    MZ_SLOTS.forEach((sx, i) => {
+      const h = (seed * 7 + i * 13 + c * 3 + r) % 9;
+      if (id === MZ_PR && i === PR_SLOT) { drawPrCell(g, X + sx, 'К-' + (((c + r * 4) * 10 + i + 1) + 100)); return; }
+      if (h === 8) { Rr(g, X + sx, 112, 100, 120, '#2a322f'); Rr(g, X + sx + 4, 116, 92, 112, '#222927'); return; }
+      mzCell(g, X + sx, h % 5, 'К-' + (((c + r * 4) * 10 + i + 1) + 100));
+    });
+    const ar = mzArrow(id);
+    if (ar && id % 4 !== 2 && id !== 0) {
+      g.font = 'bold 20px "Courier New", monospace'; g.textBaseline = 'middle'; g.textAlign = 'center'; g.fillStyle = 'rgba(160,30,30,0.85)';
+      const dx = { '←': 150, '→': 490, '↑': 320, '↓': 320 }[ar[2]] || 320;
+      g.fillText(ar[2] === '←' ? '← ДОПРОС' : ar[2] === '→' ? 'ДОПРОС →' : ar[2] + ' ДОПРОС', X + dx, 70);
+    }
+    for (let i = 0; i < 2; i++) { const lx = X + 160 + i * 320; Rr(g, lx - 30, 16, 60, 6, mzLamp(i) ? '#d6e8d8' : '#3a4640'); }
+    if (seed % 3 === 0) { Rr(g, X + 250, 330, 70, 14, 'rgba(70,24,20,0.45)'); Rr(g, X + 262, 344, 44, 8, 'rgba(70,24,20,0.45)'); }
+    if (seed % 4 === 1) { Rr(g, X + 420, 300, 60, 10, 'rgba(90,120,130,0.25)'); }
+  } else {
+    Rr(g, X + 120, 190, 100, 6, '#f2f2f2'); Rr(g, X + 120, 70, 100, 120, '#d8d4c4'); Rr(g, X + 124, 74, 92, 112, '#8a7a52');
+    [[130, 82], [160, 100], [186, 84], [140, 134], [176, 150], [196, 126]].forEach(p => { Rr(g, X + p[0], p[1], 18, 22, '#e4e0cc'); Rr(g, X + p[0] + 7, p[1] - 2, 3, 3, '#a02a2a'); });
+    g.strokeStyle = '#a02a2a'; g.lineWidth = 1; g.beginPath(); g.moveTo(X + 139, 94); g.lineTo(X + 169, 110); g.lineTo(X + 195, 92); g.lineTo(X + 149, 144); g.lineTo(X + 185, 160); g.stroke();
+    Rr(g, X + 100, 250, 130, 8, '#6a4a2a'); Rr(g, X + 100, 250, 130, 3, '#8a6a3a'); Rr(g, X + 104, 258, 122, 24, '#4a3820'); Rr(g, X + 110, 238, 20, 12, '#cfe0d0'); Rr(g, X + 140, 242, 40, 8, '#6a746f'); Rr(g, X + 190, 244, 20, 6, '#e4e0cc');
+    Rr(g, X + 518, 244, 38, 82, '#3f5a3f'); Rr(g, X + 520, 244, 8, 82, '#5c7c5c'); Rr(g, X + 518, 262, 38, 5, '#c8a020'); Rr(g, X + 518, 300, 38, 5, '#c8a020'); Rr(g, X + 530, 232, 14, 12, '#8a8a8a'); Rr(g, X + 534, 224, 6, 8, '#a02a2a'); Rr(g, X + 520, 316, 8, 6, '#f2e060');
+    [[537, 226], [520, 232], [500, 246], [484, 258], [474, 266]].forEach((q, k, arr) => { if (k) Rr(g, X + Math.min(q[0], arr[k - 1][0]), Math.min(q[1], arr[k - 1][1]), Math.abs(q[0] - arr[k - 1][0]) + 3, Math.abs(q[1] - arr[k - 1][1]) + 3, '#1a1c20'); });
+    const sw = Math.sin(worldClock * 1.7) * 14;
+    Rr(g, X + 440 + sw * 0.4, 0, 2, 70, '#16191a'); Rr(g, X + 424 + sw * 0.4, 66, 34, 8, '#2a2a30'); Rr(g, X + 430 + sw * 0.4, 74, 22, 6, '#f2ecd0');
+  }
+  if (isInt && intBroken) {
+    Rr(g, X, 84, 48, 152, '#06080a'); Rr(g, X + 34, 84, 14, 6, '#2a322f');
+    [[34, 96, 10, 8], [40, 120, 8, 10], [36, 150, 12, 6], [42, 176, 8, 12], [34, 206, 12, 8], [30, 84, 14, 6]].forEach(q => Rr(g, X + q[0], q[1], q[2], q[3], '#222927'));
+    Rr(g, X + 30, 230, 22, 6, '#6a7470'); Rr(g, X + 44, 226, 10, 4, '#4a5450');
+  }
+  if (qs && (qs.st === 'rumble' || qs.st === 'ab')) for (let i = 0; i < 14; i++) Rr(g, X + (i * 97 + worldClock * 130 + i * 31) % 640, (worldClock * 280 + i * 53) % 260 + 20, 3, 4, '#8a9490');
+}
+OBJECTS.push({ y: 12, draw: g => { if (mz.fade && false) return; if (player.x >= 9200) drawMazeRoom(g); } });
+OBJECTS.push({ y: 400, draw: g => {
+  if (player.x < 9200 || mz.id !== MZ_T) return;
+  const X = MX0, t = worldClock;
+  if (gasK <= 0) return;
+  for (let k = 0; k < 9; k++) { const u = (t * 0.25 + k * 0.111) % 1, x = X + 478 - 10 + Math.sin(t * 1.3 + k) * 22 - u * 18, y = 262 - u * 34 + Math.cos(t + k * 2) * 4, r = 8 + u * 14; g.fillStyle = 'rgba(150,235,110,' + (0.30 * (1 - u) * gasK) + ')'; g.fillRect(Math.round(x - r / 2), Math.round(y - r / 2), Math.round(r), Math.round(r * 0.8)); }
+  for (let k = 0; k < 6; k++) { const x = X + 380 + ((t * 14 + k * 70) % 240), y = 330 + Math.sin(t * 0.7 + k) * 10; g.fillStyle = 'rgba(140,220,110,' + (0.10 * gasK) + ')'; g.fillRect(Math.round(x), Math.round(y), 60, 12); }
+} });
+OBJECTS.push({ get y() { return ab ? ab.y + 2 : 999; }, draw: g => { if (ab && player.x >= 9200 && ab.room === mz.id) drawAblivka(g, MX0 + Math.round(ab.x), Math.round(ab.y), worldClock, { run: true }); } });
+OBJECTS.push({ y: 290, draw: g => { if (player.x >= 9200 && mz.id === MZ_T) drawValve(g, MX0 + 566, 284); } });
+OBJECTS.push({ y: 300, draw: g => {
+  if (player.x < 9200 || mz.id !== MZ_T || !intDeb.length) return;
+  intDeb.forEach(d => { g.save(); g.translate(Math.round(MX0 + d.x), Math.round(d.y)); g.rotate(d.r); g.fillStyle = 'rgba(0,0,0,0.3)'; if (d.rest) g.fillRect(-d.w / 2 + 2, -d.h / 2 + 2, d.w, d.h); g.fillStyle = d.c; g.fillRect(-d.w / 2, -d.h / 2, d.w, d.h); g.fillStyle = 'rgba(255,255,255,0.12)'; g.fillRect(-d.w / 2, -d.h / 2, d.w, 1); g.restore(); });
+} });
+OBJECTS.push({ y: 470, draw: g => {
+  if (player.x < 9200 || mz.id !== MZ_T) return;
+  intDust.forEach(d => { const a = Math.max(0, 1 - d.t / d.life), r = d.r * (1 + d.t * 1.5); g.fillStyle = 'rgba(170,175,170,' + (0.45 * a) + ')'; g.fillRect(Math.round(MX0 + d.x - r / 2), Math.round(d.y - r / 2), Math.round(r), Math.round(r)); });
+} });
+OBJECTS.push({ y: 240, draw: g => { if (abStuck) drawAblivkaStuck(g, 6735, worldClock, abStuck.t); } });
+OBJECTS.push({ y: 335, draw: g => {
+  if (player.x < 9200 || !(mz.id === MZ_T)) return;
+  const X = MX0, t = worldClock;
+  Rr(g, X + 452, 322, 36, 8, '#5a4a30'); Rr(g, X + 454, 330, 4, 14, '#3a2c1a'); Rr(g, X + 482, 330, 4, 14, '#3a2c1a'); Rr(g, X + 452, 284, 6, 40, '#4a3a24');
+  if (!mwaFree) drawMWA(g, X + 470, 336, 3, { seated: true, t, free: mwaCut });
+  else if (qs && qs.st === 'mwa') drawMWA(g, X + mwaX, 340, 3, { run: true, t });
+  if (!kssGone) drawKSS(g, X + 381, 340, 3, { t, idle: true });
+  if (qs && (qs.st === 'ab' || qs.st === 'abgo')) drawAblivka(g, X + qs.abx, 344 - (qs.aby || 0), t, { run: !qs.land, shake: qs.land && qs.t < 1.1 });
+} });
+
+// ---- спрайты ----
+function tintRed(src) {
+  const c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
+  const g = c.getContext('2d'); g.drawImage(src, 0, 0);
+  const d = g.getImageData(0, 0, c.width, c.height), a = d.data;
+  for (let i = 0; i < a.length; i += 4) { const r = a[i], gg = a[i + 1], b = a[i + 2]; if (a[i + 3] && b > r + 40 && b >= gg) { a[i] = b; a[i + 1] = Math.round(gg * 0.55); a[i + 2] = Math.round(r * 0.8); } }
+  g.putImageData(d, 0, 0); return c;
+}
+const kssRig = { body: tintRed(cadetRig.body), armL: tintRed(cadetRig.armL), armR: tintRed(cadetRig.armR), legL: tintRed(cadetRig.legL), legR: tintRed(cadetRig.legR) };
+function drawKSSRig(cx, feet, s, P) {
+  P = P || cadetIdlePose(worldClock);
+  const x0 = cx - 9 * s, y0 = feet - 29 * s, bd = (P.body && P.body.dy) || 0;
+  ctx.fillStyle = '#16171c'; ctx.fillRect(Math.round(x0 + 2.5 * s), Math.round(y0 + (7.5 + bd) * s), Math.round(13 * s), Math.round(13 * s));
+  ctx.fillStyle = '#2a2c36'; ctx.fillRect(Math.round(x0 + 3 * s), Math.round(y0 + (8 + bd) * s), Math.round(12 * s), Math.round(1.5 * s));
+  ctx.fillStyle = '#16171c'; ctx.fillRect(Math.round(x0 + 14 * s), Math.round(y0 + (2 + bd) * s), Math.max(2, Math.round(0.8 * s)), Math.round(7 * s));
+  const sw = Math.sin(worldClock * 3) * 0.6;
+  ctx.fillRect(Math.round(x0 + 14.6 * s + sw * s * 0.3), Math.round(y0 + (-6 + bd) * s), Math.max(2, Math.round(0.7 * s)), Math.round(8.5 * s));
+  ctx.fillStyle = '#d03030'; ctx.fillRect(Math.round(x0 + 14.6 * s + sw * s * 0.3), Math.round(y0 + (-6.6 + bd) * s), Math.max(2, Math.round(0.9 * s)), Math.max(2, Math.round(0.9 * s)));
+  drawRig(kssRig, cx, feet, s, P);
+}
+function kssFightPose(t, fists) {
+  const P = { body: { dx: 0, dy: Math.sin(t * 2.2) * 0.35 }, rot: 0 };
+  if (fists) { P.armL = { ang: 1.15 + Math.sin(t * 5) * 0.1, dy: -1 }; P.armR = { ang: -1.15 - Math.sin(t * 5 + 1) * 0.1, dy: -1 }; }
+  return P;
+}
+function drawKSS(g, cx, feet, s, o) { drawKSSRig(cx, feet, s, cadetIdlePose((o && o.t) || worldClock)); }
+Object.assign(PAL, { h: '#1a1e26', H: '#2e3541', E: '#ff2a2a', e: '#ffb0b0', M: '#0a0b0f', L: '#2c6aa8', l: '#1d4272', r: '#b02424', T: '#232a34', t: '#343d4b', Q: '#454d5c', c: '#c8a020' });
+const MWA_HEAD = [
+  C('hhhhhh'), C('hHHhhhhHHh'), C('hHhhhhhhhhHh'), C('hhMrMMMMrMhh'), C('hhMMEEEEMMhh'),
+  C('hhMMEeeEMMhh'), C('hhMMEEEEMMhh'), C('hhMrMMMMrMhh'), C('hhhhhhhhhh'), C('TTTTTT')
+];
+const MWA_TORSO = [
+  R('hhh', 'ThhhhhhhhT', 'hhh'), R('hHh', 'QThhrrhhTQ', 'hHh'), R('hhh', 'QThrrrrhTQ', 'hhh'), R('hhh', 'QTrrhhrrTQ', 'hhh'),
+  R('hhh', 'TTthrrhtTT', 'hhh'), R('hhh', 'KKKcKKKKKK', 'hhh'), R('LLL', 'lLTTttTTLl', 'LLL'), R('LLL', 'lLTTTTTTLl', 'LLL'),
+  R('KKK', 'TTTTTTTTTT', 'KKK'), R('KKK', 'TTtTTTTtTT', 'KKK')
+];
+LEG.mwa = ['hhhhh', 'hhThh', 'hhhhh', 'lLLLl', 'lLLLl', 'hhhhh', 'hhhhh', 'KKKKK', 'KKKKK'];
+legImg.mwa = toCanvas(LEG.mwa);
+const mwaRig = buildRigC([...MWA_HEAD, ...MWA_TORSO], 'mwa', 'mwa');
+function drawMWA(g, cx, feet, s, o) {
+  o = o || {}; const t = o.t || 0;
+  let P;
+  if (o.seated) P = { body: { dx: 0, dy: 1 + Math.sin(t * 1.5) * 0.3 }, rot: 0.07, legL: { ang: 0.18 }, legR: { ang: -0.18 }, armL: { ang: 0.12 }, armR: { ang: -0.12 } };
+  else if (o.run) P = walkPose(t * 10);
+  else P = cadetIdlePose(t);
+  drawRig(mwaRig, cx, feet, s, P);
+  const gl = o.seated ? 0.35 + 0.2 * Math.sin(t * 3) : 0.6, ex = cx + (o.seated ? 0.4 * s : 0), ey = feet - 29 * s + 5.5 * s + (o.seated ? s : 0);
+  ctx.fillStyle = 'rgba(255,40,40,' + (0.16 * gl) + ')'; ctx.fillRect(Math.round(ex - 4 * s), Math.round(ey - 3.5 * s), Math.round(8 * s), Math.round(7 * s));
+  ctx.fillStyle = 'rgba(255,70,70,' + (0.3 * gl) + ')'; ctx.fillRect(Math.round(ex - 2.5 * s), Math.round(ey - 2 * s), Math.round(5 * s), Math.round(4 * s));
+  if (o.seated && !o.free) { ctx.fillStyle = '#9a7a4a'; ctx.fillRect(Math.round(cx - 7 * s), Math.round(feet - 17 * s), Math.round(14 * s), Math.round(1.2 * s)); ctx.fillRect(Math.round(cx - 7 * s), Math.round(feet - 13 * s), Math.round(14 * s), Math.round(1.2 * s)); }
+}
+function pxEll(g, cx, cy, rx, ry, col, s) {
+  g.fillStyle = col;
+  for (let y = -ry; y < ry; y += s) { const w = Math.round(rx * Math.sqrt(Math.max(0, 1 - ((y + s / 2) * (y + s / 2)) / (ry * ry))) / s) * s; g.fillRect(Math.round(cx - w), Math.round(cy + y), w * 2, s); }
+}
+// ---- ABLIVKA: тот же морф ЛаС (белый камуфляж, ПНВ, синие очки, балаклава), но толстое туловище ----
+Object.assign(PAL, { o: '#5ab4ff', p: '#2a2f39', v: '#2f6fe0' });
+const AB_P = (() => {
+  const head = [
+    '....KKKKKK....',
+    '...KoKKKKoK...',
+    '...KKKKKKKK...',
+    '..WWWKKKKWWW..',
+    '.WWCCWWWWWCWW.',
+    'KWWWWWWCCWWWWK',
+    'KKKKKKKKKKKKKK',
+    '.KbBBBBBBBBbK.',
+    '.KBBBBBBBBBBK.',
+    '..KKKKKKKKKK..',
+    '...KKKKKKKK...'];
+  const torso = [
+    '.WWWKKKKKKKKKKWWW.',
+    'WWCWKKppKKppKKWCWW',
+    'WWWKpppKKKKvbpKWWW',
+    'WCKKpGpKKKKpGpKKCW',
+    'WWKKpppKKKKpppKKWW',
+    'CWKKKKKKKKKKKKKKWC',
+    'WWKKKKKKKKKKKKKKWW',
+    'KKKKKKKKKcKKKKKKKK',
+    'WKppKWWCCWWWWKppKW',
+    '.KppKWWWWWCCWKppK.',
+    '..KKWWWWWWWWWWKK..'];
+  const arm = ['WWW', 'WCW', 'WWW', 'WWC', 'KKK', 'WWW', 'CWW', 'WWW', 'KKK', 'KKK'];
+  const sHead = [
+    '....KKKK....',
+    '....KKKo....',
+    '...WKKKWW...',
+    '..WWWWCCWW..',
+    '.WWCCWWWWWW.',
+    'KKKKKKKKKKKK',
+    'KKKKKKKBBBbK',
+    'KKKKKKKBBBBK',
+    'KKKKKKKKKKKK',
+    '.KKKKKKKKKK.',
+    '..KKKKKKKK..'];
+  const sTorso = [
+    '.....WWWKKKKKKKWWW......',
+    '....WWCWKKKKKKKKWWW.....',
+    '...KKKWWWCWWWKKKppppK...',
+    '..KKpKWWWWWWWKKpGpGpKK..',
+    '..KKpKWWCWWWWKKpppppKK..',
+    '.KKKpKWWWWWCWKKpGpGpKKK.',
+    '.KKKKKWWWWWWWKKKKKKKKKK.',
+    'KKKKKKKKKKKKKKKKKKKcKKKK',
+    'KppKWWWWCWWWWWWWWCWWWWW.',
+    '.KKWWWWWWWWCWWWWWWWWWWW.',
+    '..WWWCWWWWWWWWWWWCWWWW..',
+    '...WWWWWWWWWWWWWWWWWW...'];
+  const rev = a => a.map(r => r.split('').reverse().join(''));
+  return { head: toCanvas(head), torso: toCanvas(torso), armL: toCanvas(arm), armR: toCanvas(rev(arm)), leg: legImg.lasFront, sHead: toCanvas(sHead), sTorso: toCanvas(sTorso) };
+})();
+function abPart(img, ox, oy, s, x, y, px, py, ang) {
+  ctx.save(); ctx.translate(ox + px * s, oy + py * s); ctx.rotate(ang || 0);
+  ctx.drawImage(img, Math.round((x - px) * s), Math.round((y - py) * s), img.width * s, img.height * s); ctx.restore();
+}
+function drawAblivka(g, cx, feet, t, o) {
+  o = o || {}; cx = Math.round(cx + (o.shake ? Math.sin(t * 60) * 3 : 0)); feet = Math.round(feet);
+  const s = 3, P = o.run ? walkPose(t * 11) : cadetIdlePose(t), L = P.legL || {}, Rl = P.legR || {}, Bd = P.body || {}, A = P.armL || {}, Ar = P.armR || {};
+  const bx = Bd.dx || 0, by = Bd.dy || 0, ab = AB_P;
+  pxEll(g, cx, feet + 1, 36, 6, 'rgba(0,0,0,0.35)', 3);
+  ctx.save(); ctx.imageSmoothingEnabled = false;
+  abPart(ab.leg, cx, feet, s, -6, -9 + (L.dy || 0), -3.5, -9, L.ang);
+  abPart(ab.leg, cx, feet, s, 1, -9 + (Rl.dy || 0), 3.5, -9, Rl.ang);
+  abPart(ab.torso, cx, feet, s, -9 + bx, -20 + by, 0, -20, 0);
+  abPart(ab.armL, cx, feet, s, -12 + bx, -20 + by + (A.dy || 0), -10.5 + bx, -19.5 + by, (A.ang || 0) + 0.08);
+  abPart(ab.armR, cx, feet, s, 9 + bx, -20 + by + (Ar.dy || 0), 10.5 + bx, -19.5 + by, (Ar.ang || 0) - 0.08);
+  abPart(ab.head, cx, feet, s, -7 + bx, -31 + by, 0, -20, 0);
+  ctx.restore();
+  const gl = 0.25 + 0.2 * Math.sin(t * 5);                       // свечение линз ПНВ
+  ctx.fillStyle = 'rgba(90,180,255,' + gl + ')'; ctx.fillRect(Math.round(cx + (-3 + bx) * s), Math.round(feet + (-30 + by) * s), s, s); ctx.fillRect(Math.round(cx + (2 + bx) * s), Math.round(feet + (-30 + by) * s), s, s);
+}
+// ABLIVKA застрял боком в дверном проёме — отдельный спрайт в профиль
+function drawAblivkaStuck(g, cx, t, k) {
+  const s = 3, ab = AB_P, sh = k < 1.3 ? Math.round(Math.sin(t * 55) * 2) : (Math.sin(t * 7) > 0.85 ? 1 : 0);
+  const X = 6699 + sh, F = 232, kick = Math.sin(t * 9) * 0.3, wave = Math.sin(t * 8) * 0.45;
+  ctx.save(); ctx.imageSmoothingEnabled = false;
+  abPart(ab.leg, X, F, s, 4, -12, 6.5, -12, 0.55 + kick);                     // задняя нога болтается
+  abPart(ab.armL, X, F, s, 6, -21, 7.5, -20.5, 0.9 + wave);                   // задняя рука машет
+  abPart(ab.leg, X, F, s, 13, -9, 15.5, -9, -0.05);                           // передняя нога упёрлась в пол
+  abPart(ab.sTorso, X, F, s, 0, -21, 0, 0, 0);
+  abPart(ab.sHead, X, F, s, 10, -32, 0, 0, 0);
+  abPart(ab.armR, X, F, s, 16, -21, 17.5, -20.5, -1.35 + Math.sin(t * 6) * 0.2);   // передняя рука тянется вперёд
+  ctx.restore();
+  for (let y = 100; y < 232; y += 24) { g.fillStyle = (y / 24) % 2 ? '#8a7a22' : '#16191a'; g.fillRect(6694, y, 8, 12); g.fillRect(6768, y, 8, 12); g.fillStyle = '#4a5450'; g.fillRect(6694, y + 12, 8, 12); g.fillRect(6768, y + 12, 8, 12); }
+  g.fillStyle = 'rgba(0,0,0,0.4)'; g.fillRect(6702, 172, 3, 34); g.fillRect(6765, 172, 3, 34);
+  g.fillStyle = 'rgba(90,180,255,' + (0.35 + 0.25 * Math.sin(t * 5)) + ')'; g.fillRect(X + 17 * s, F - 31 * s, s, s);
+  for (let i = 0; i < 3; i++) { const u = (t * 1.3 + i * 0.33) % 1; g.fillStyle = 'rgba(150,200,255,' + (1 - u) + ')'; g.fillRect(Math.round(X + 68 + i * 4), Math.round(F - 84 + u * 18), 2, 4); }
+  if (k > 1.3) { g.fillStyle = '#f2f2f2'; g.font = 'bold 12px "Courier New", monospace'; g.textAlign = 'center'; g.fillText('...', X + 50, F - 104 + Math.round(Math.sin(t * 3) * 2)); g.textAlign = 'left'; }
+}
+
+// ================= бой с КСС (две фазы) =================
+let kb = null;
+function newKB(ph) {
+  const p = ph || 1, em = p === 1 ? 30 : 40;
+  return { st: 'intro', t: 0, sel: 0, sub: 0, hp: 20, maxHp: 20, phase: p, ehp: em, emax: em, mercy: 0, talked: false, reminded: false, bonus: false, ex: 405,
+    turn: 0, text: '', typed: 0, box: { x: BOX.x, y: BOX.y, w: 380, h: 130 }, boxW: 380, heart: { x: 405, y: 315 }, inv: 0, bullets: [], rects: [], warns: [],
+    atk: null, bar: 0, enemyShake: 0, dmgNum: null, eAlpha: 1, dust: [], bubble: null, result: null, tips: [], tipShown: kb ? kb.tipShown : {}, tip: null, shards: [], hitFlag: false, gun: null, hit: false };
+}
+function kbSay(t) { kb.text = t; kb.typed = 0; }
+function kbTip(id, t) { if (kb.tipShown[id]) return; kb.tipShown[id] = true; kb.tips.push(t); }
+function kbSpareable() { return kb.phase === 2 && kb.mercy >= 2; }
+function startKB() {
+  mode = 'kbattle'; kb = newKB(1); kbSay('* КСС преграждает путь. В его руке пистолет.');
+  for (const k in keys) keys[k] = false;
+  startMusic('kss');
+}
+function kbEnemyTurn() {
+  kb.st = 'enemyTalk'; kb.t = 0; kb.boxW = 380;
+  const L1 = ['Здесь тебе не прогулка!', 'Мне плевать, кто ты!', 'Стой смирно, TFB!', 'Лучше бы ты не заходил.'];
+  const L2 = ['Ну давай, герой!', 'Руки у меня тоже работают!', 'Я не остановлюсь!', 'Думаешь, я боюсь?'];
+  const C = ['Хватит... Я устал...', 'Почему ты не бьёшь в ответ?'];
+  const L = kbSpareable() ? ['...'] : kb.phase === 1 ? L1 : (kb.mercy > 0 ? C : L2);
+  kb.bubble = { text: L[kb.turn % L.length], t: 0 };
+}
+const KB_TIPS = [
+  ['Пули рикошетят от стенок рамки! Смотри, куда уйдёт отскок.', 'Газовые гранаты! Не стой в зелёном облаке.', 'Он наводит удар по рации! Не задерживайся под прицелом.', 'Рикошеты и газ сразу! Держись подальше от облаков.'],
+  ['Он топчет! От удара по полу бегут волны — держись повыше.', 'Газовый коридор! Лети по просвету.', 'Рывок крест-накрест — уходи с обеих красных линий!', 'Он машет антенной! Обходи её по кругу.']];
+function kbStartDodge() {
+  const p = kb.phase, pat = kb.turn % 4;
+  kb.st = 'dodge'; kb.t = 0; kb.boxW = p === 1 ? 210 : 240; kb.bubble = null; kb.bullets = []; kb.rects = []; kb.warns = [];
+  kb.atk = { t: 0, dur: 7, cool: 0.5, pat, state: 'idle', at: 0, tx: 0, ty: 0, queue: [], flash: 0, nextSpawn: 0.5, grens: [], clouds: [], marks: [], booms: [], ang: -Math.PI / 2 };
+  kb.heart = { x: 405, y: kb.box.y + kb.box.h / 2 };
+  kbTip('a' + p + pat, KB_TIPS[p - 1][pat]);
+}
+function kbCloudR(c) { return Math.min(1, c.t / 0.3) * 30; }
+function kbStartFade(res) {
+  kb.st = 'fade'; kb.t = 0; kb.result = res;
+  if (res === 'kill') for (let i = 0; i < 70; i++) kb.dust.push({ x: 350 + Math.random() * 110, y: 40 + Math.random() * 160, vx: (Math.random() - 0.5) * 60, vy: -20 - Math.random() * 50, a: 1 });
+  sfx(res === 'kill' ? 'dust' : 'heal');
+}
+function kbStartSpare() {
+  kb.st = 'spareTalk'; kb.t = 0; kb.result = 'spare'; sfx('heal');
+  kb.bubble = { text: 'Хм... Ладно. Допрос окончен. Забирай его — мне уже всё равно.', t: 0 };
+  kbSay('* Ты пощадил КСС.'); kb.tips = ['Ты достучался до него! Он правда уходит!']; kb.tip = null;
+}
+function kbConfirm() {
+  const b = kb;
+  switch (b.st) {
+    case 'menu':
+      sfx('select');
+      if (b.sel === 0) b.st = 'fightTgt';
+      else if (b.sel === 1) { b.st = 'actTgt'; kbTip('act', b.phase === 1 ? 'ДЕЙСТВ: «Отвлечь» делает следующий удар по оружию вдвое сильнее.' : 'Теперь можно говорить! Две правильные фразы — и он остановится.'); }
+      else { b.st = 'mercyList'; b.sub = 0; }
+      break;
+    case 'fightTgt': b.st = 'fightBar'; b.bar = 0; kbTip('bar', 'Жми Z, когда белая полоска в центре! ' + (b.phase === 1 ? 'Бей по оружию — выбей пистолет!' : '')); sfx('select'); break;
+    case 'actTgt': b.st = 'actList'; b.sub = 0; sfx('select'); break;
+    case 'actList': {
+      sfx('select'); let t;
+      if (b.sub === 0) t = b.phase === 1 ? '* КСС  АТК 10  ЗАЩ 4\n* Умелый допросчик. Пока пистолет в руках — пощады не будет. Выбей оружие!' : '* КСС  АТК 8  ЗАЩ 2\n* Без оружия он не так страшен. Но кулаки у него тяжёлые.';
+      else if (b.phase === 1) { b.bonus = true; t = '* Ты бросаешь осколок кирпича под ноги. КСС дёрнулся на звук.\n* Следующий удар по оружию будет сильнее.'; }
+      else if (b.sub === 1) {
+        if (!b.talked) { b.talked = true; b.mercy++; t = '* Ты говоришь, что вы оба застряли в этом подвале.\n* КСС на секунду замирает.'; } else t = '* Ты повторяешь. КСС не слушает.';
+      } else {
+        if (!b.reminded) { b.reminded = true; b.mercy++; t = '* Ты напоминаешь: Дмитрий наверху, а КСС один в подвале.\n* Он опускает кулаки.'; } else t = '* Он и так всё понял.';
+      }
+      if (kbSpareable() && !b.spareTold) { b.spareTold = true; t += '\n* КСС больше не хочет драться.'; kbTip('sp', 'Его имя стало жёлтым! Теперь можно пощадить!'); }
+      kbSay(t); b.st = 'resultText'; break;
+    }
+    case 'mercyList':
+      if (b.sub === 0) { if (kbSpareable()) kbStartSpare(); else { sfx('select'); kbSay(b.phase === 1 ? '* КСС не опустит оружие. Пощады не будет, пока пистолет в руках.' : '* КСС ещё не готов остановиться.'); b.st = 'resultText'; } }
+      else { sfx('select'); kbSay('* Бежать некуда — дверь за спиной уже заперта.'); b.st = 'resultText'; }
+      break;
+    case 'resultText': if (b.typed >= b.text.length) kbEnemyTurn(); else b.typed = b.text.length; break;
+    case 'fightBar': {
+      const d = Math.abs(b.bar - 190);
+      let dmg = b.phase === 1 ? Math.max(4, Math.round(11 * (1 - d / 190) + Math.random() * 2)) : Math.max(3, Math.round(14 * (1 - d / 190) + Math.random() * 2));
+      if (b.phase === 1 && b.bonus) dmg *= 2; b.bonus = false;
+      b.ehp = Math.max(0, b.ehp - dmg); b.dmgNum = { v: dmg, t: 0 }; b.enemyShake = 0.7; b.hitFlag = false;
+      b.st = 'fightAnim'; b.t = 0; sfx('slash'); break;
+    }
+    case 'winText': if (b.typed >= b.text.length) endKB(); else b.typed = b.text.length; break;
+    case 'gameover': retryKB(); break;
+  }
+}
+function kbCancel() {
+  const b = kb;
+  if (['fightTgt', 'actTgt', 'mercyList'].includes(b.st)) { b.st = 'menu'; sfx('move'); }
+  else if (b.st === 'actList') { b.st = 'actTgt'; sfx('move'); }
+}
+function kbNav(dx, dy) {
+  const b = kb, n = b.phase === 1 ? 2 : 3;
+  if (b.st === 'menu' && dx) { b.sel = (b.sel + dx + 3) % 3; sfx('move'); }
+  else if (b.st === 'actList' && dy) { b.sub = (b.sub + dy + n) % n; sfx('move'); }
+  else if (b.st === 'mercyList' && dy) { b.sub = (b.sub + dy + 2) % 2; sfx('move'); }
+}
+addEventListener('keydown', e => {
+  if (mode !== 'kbattle' || !kb || e.repeat) return;
+  const c = e.code;
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(c)) e.preventDefault();
+  if (c === 'ArrowLeft' || c === 'KeyA') kbNav(-1, 0);
+  else if (c === 'ArrowRight' || c === 'KeyD') kbNav(1, 0);
+  else if (c === 'ArrowUp' || c === 'KeyW') kbNav(0, -1);
+  else if (c === 'ArrowDown' || c === 'KeyS') kbNav(0, 1);
+  else if (c === 'KeyZ' || c === 'Enter' || c === 'Space') kbConfirm();
+  else if (c === 'KeyX' || c === 'ShiftLeft' || c === 'ShiftRight' || c === 'Backspace') kbCancel();
+});
+function retryKB() {
+  const ph = kb.phase, old = kb;
+  kb = newKB(ph); kb.tipShown = old.tipShown; kb.st = 'menu'; kbSay('* Ты поднимаешься. Бой продолжается!');
+  kb.tips.push('Не сдавайся! Я тебя подлечила — ещё разок!');
+  startMusic('kss');
+}
+function endKB() {
+  const res = kb.result;
+  mode = 'game'; gameFade = 1; kssRes = res; kssGone = true;
+  for (const k in keys) keys[k] = false;
+  stopMusic(0.2); startMusic('loop');
+  kssAfter(res);
+}
+function updateKB(dt) {
+  const b = kb;
+  b.t += dt; b.typed = Math.min(b.text.length, b.typed + dt * 45);
+  if (b.enemyShake > 0) b.enemyShake -= dt;
+  if (b.inv > 0) b.inv -= dt;
+  if (b.dmgNum) { b.dmgNum.t += dt; if (b.dmgNum.t > 1.3) b.dmgNum = null; }
+  if (b.bubble) b.bubble.t += dt * 30;
+  if (!b.tip && b.tips.length) b.tip = { text: b.tips.shift(), t: 0, hold: 0 };
+  if (b.tip) {
+    const a = Math.floor(b.tip.t); b.tip.t += dt * 28;
+    const n = Math.min(Math.floor(b.tip.t), b.tip.text.length);
+    for (let k = a; k < n; k++) voiceBlip(b.tip.text[k]);
+    if (n >= b.tip.text.length) { b.tip.hold += dt; if (b.tip.hold > 3.2 + b.tip.text.length * 0.02) b.tip = null; }
+  }
+  b.box.w += (b.boxW - b.box.w) * Math.min(1, dt * 10); b.box.x = 405 - b.box.w / 2;
+  const hurt = () => { b.hp -= b.phase === 1 ? 5 : 4; b.inv = 1.0; sfx('playerhit'); if (b.hp <= 8) kbTip('low', 'HP на исходе! Уходи от красных линий и полос!'); if (b.hp <= 0) { b.hp = 0; b.st = 'heartBreak'; b.t = 0; b.hit = false; } };
+  switch (b.st) {
+    case 'intro':
+      if (b.t > 1.4) { b.st = 'menu'; kbSay('* Что будешь делать?'); kbTip('m1', 'Это КСС — он куда опаснее кадета! Пока он с пистолетом, его не пощадить: выбей оружие!'); kbTip('m2', 'Бей (БОЙ) по оружию, а «Отвлечь» в ДЕЙСТВ. усилит следующий удар.'); }
+      break;
+    case 'fightBar':
+      b.bar += dt * 440;
+      if (b.bar >= 380) { b.dmgNum = { v: 'ПРОМАХ', t: 0, miss: true }; b.st = 'fightAnim'; b.t = 0; b.hitFlag = true; }
+      break;
+    case 'fightAnim':
+      if (!b.hitFlag && b.t > 0.3) { b.hitFlag = true; sfx('enemyhit'); }
+      if (b.t > 1.3) {
+        if (b.ehp <= 0) { if (b.phase === 1) { b.st = 'disarm'; b.t = 0; b.gun = { x: 448, y: 150, vx: -420, vy: -230, r: 0 }; sfx('boom'); kbSay('* Ты выбиваешь пистолет из рук КСС!'); b.tips = ['Оружие выбито! Теперь рукопашная — и пощада снова возможна, если достучишься до него!']; b.tip = null; } else kbStartFade('kill'); }
+        else kbEnemyTurn();
+      }
+      break;
+    case 'disarm':
+      if (b.gun) { b.gun.x += b.gun.vx * dt; b.gun.y += b.gun.vy * dt; b.gun.vy += 700 * dt; b.gun.r += dt * 14; if (b.gun.y > 430) { b.gun.y = 430; b.gun.vx = 0; b.gun.vy = 0; } }
+      if (b.t > 2.6) {
+        const keepTips = b.tips.slice(), keepShown = b.tipShown;
+        const nb = newKB(2); nb.tipShown = keepShown; nb.st = 'enemyTalk'; nb.bubble = { text: 'Ну всё... Голыми руками!', t: 0 }; nb.tips = keepTips; nb.hp = b.hp; nb.turn = 0; nb.t = 0; kb = nb; sfx('encounter'); stopMusic(0.1); startMusic('kss2');
+      }
+      break;
+    case 'enemyTalk':
+      if (b.t > 2.2) { if (kbSpareable()) { b.bubble = null; b.st = 'afterDodge'; b.t = 0; b.turn++; } else kbStartDodge(); }
+      break;
+    case 'spareTalk': if (b.t > 3.6) { b.st = 'leave'; b.t = 0; b.bubble = null; } break;
+    case 'leave':
+      b.ex = 405 + b.t * 170;
+      if (b.ex > 720) { b.st = 'winText'; b.ex = 405; b.eAlpha = 0; kbSay('* ВЫ ПОБЕДИЛИ!\n* Получено 0 EXP и 0 золота.'); b.tips = ['Он ушёл. Пойдём освободим пленного!']; b.tip = null; }
+      break;
+    case 'dodge': {
+      const a = b.atk; a.t += dt; a.cool -= dt; if (a.flash > 0) a.flash -= dt;
+      const bx = b.box, mzl = muzzle(b);
+      const IN = { l: bx.x + 8, r: bx.x + bx.w - 8, t: bx.y + 8, b: bx.y + bx.h - 8 }, H = b.heart, pat = a.pat;
+      const live = () => b.inv <= 0 && b.st === 'dodge';
+      const hitC = (x, y, r) => live() && Math.hypot(x - H.x, y - H.y) < r;
+      const cl = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+      if (b.phase === 1) {
+        const sp = 1 + b.turn * 0.06;
+        const shoot = (ang, spd, bn) => b.bullets.push({ x: mzl.x, y: mzl.y, vx: Math.cos(ang) * spd * sp, vy: Math.sin(ang) * spd * sp, bn, inn: false });
+        if (pat === 0 || pat === 3) {
+          if (a.state === 'idle' && a.cool <= 0 && a.t < a.dur - 1) { a.state = 'aim'; a.at = 0; a.tx = H.x; a.ty = H.y; }
+          else if (a.state === 'aim') {
+            a.at += dt; if (a.at < 0.3) { a.tx = H.x; a.ty = H.y; }
+            if (a.at >= 0.55) { shoot(Math.atan2(a.ty - mzl.y, a.tx - mzl.x), 290, pat === 0 ? 3 : 2); a.flash = 0.08; sfx('shot'); a.cool = pat === 0 ? 0.5 : 1.0; a.state = 'idle'; }
+          }
+        }
+        if ((pat === 1 || pat === 3) && a.t >= a.nextSpawn && a.t < a.dur - 1.6) {
+          a.nextSpawn = a.t + (pat === 3 ? 1.1 : 0.55);
+          a.grens.push({ x0: mzl.x - 30, y0: mzl.y + 6, tx: cl(H.x + (Math.random() - 0.5) * 80, IN.l + 14, IN.r - 14), ty: cl(H.y + (Math.random() - 0.5) * 50, IN.t + 14, IN.b - 14), t: 0 }); sfx('slash');
+        }
+        a.grens.forEach(n => { n.t += dt; if (n.t >= 0.65 && !n.done) { n.done = true; a.clouds.push({ x: n.tx, y: n.ty, t: 0 }); sfx('thud'); } });
+        a.grens = a.grens.filter(n => !n.done);
+        a.clouds.forEach(c => { c.t += dt; if (c.t > 0.2 && c.t < 2.2 && hitC(c.x, c.y, kbCloudR(c) * 0.72)) hurt(); });
+        a.clouds = a.clouds.filter(c => c.t < 2.6);
+        if (pat === 2) {
+          if (a.t >= a.nextSpawn && a.t < a.dur - 1.2) { a.nextSpawn = a.t + Math.max(0.3, 0.45 - b.turn * 0.02); a.marks.push({ x: H.x, y: H.y, t: 0 }); sfx('beep'); if (Math.random() < 0.35) a.marks.push({ x: IN.l + Math.random() * (IN.r - IN.l), y: IN.t + Math.random() * (IN.b - IN.t), t: 0 }); }
+          a.marks.forEach(m => { m.t += dt; if (m.t < 0.3) { m.x += (H.x - m.x) * Math.min(1, dt * 5); m.y += (H.y - m.y) * Math.min(1, dt * 5); } if (m.t >= 0.85 && !m.boom) { m.boom = true; sfx('thud'); if (hitC(m.x, m.y, 25)) hurt(); } });
+          a.marks = a.marks.filter(m => m.t < 1.1);
+        }
+        b.bullets.forEach(u => {
+          u.x += u.vx * dt; u.y += u.vy * dt;
+          if (!u.inn && u.x > IN.l && u.x < IN.r && u.y > IN.t && u.y < IN.b) u.inn = true;
+          if (u.inn && u.bn > 0) {
+            if (u.x < IN.l || u.x > IN.r) { u.vx = -u.vx; u.x = cl(u.x, IN.l, IN.r); u.bn--; a.booms.push({ x: u.x, y: u.y, t: 0, s: 1 }); sfx('beep'); }
+            if (u.y < IN.t || u.y > IN.b) { u.vy = -u.vy; u.y = cl(u.y, IN.t, IN.b); u.bn--; a.booms.push({ x: u.x, y: u.y, t: 0, s: 1 }); sfx('beep'); }
+          }
+          if (hitC(u.x, u.y, 8)) { u.dead = true; hurt(); }
+        });
+        b.bullets = b.st === 'dodge' ? b.bullets.filter(u => !u.dead && u.y < 480 && u.y > -30 && u.x > 150 && u.x < 660) : [];
+      } else {
+        const fist = (x, stomp) => b.warns.push({ x: cl(x, bx.x + 24, bx.x + bx.w - 24), t: 0, stomp });
+        if (pat === 0 && a.t >= a.nextSpawn && a.t < a.dur - 1.3) { a.nextSpawn = a.t + 0.62; fist(Math.random() < 0.5 ? H.x : bx.x + 20 + Math.random() * (bx.w - 40), true); }
+        if (pat === 1 && a.t >= a.nextSpawn && a.t < a.dur - 1.8) {
+          a.nextSpawn = a.t + 0.05; const gap = 60, mid = bx.y + bx.h / 2 + Math.sin(a.t * 1.9) * (bx.h / 2 - 42) * Math.min(1, a.t / 1.2), sx = bx.x + bx.w + 4;
+          b.rects.push({ x: sx, y: bx.y, w: 11, h: mid - gap / 2 - bx.y, vx: -200, vy: 0, kind: 'gas' }, { x: sx, y: mid + gap / 2, w: 11, h: bx.y + bx.h - mid - gap / 2, vx: -200, vy: 0, kind: 'gas' });
+        }
+        if (pat === 2) {
+          if (a.state === 'idle' && a.t >= a.nextSpawn && a.t < a.dur - 1.2) { a.state = 'warn'; a.at = 0; a.tx = H.x; a.ty = H.y; }
+          else if (a.state === 'warn') {
+            a.at += dt; if (a.at < 0.4) { a.tx = H.x; a.ty = H.y; }
+            if (a.at >= 0.8) { b.rects.push({ x: bx.x - 50, y: a.ty - 11, w: 46, h: 22, vx: 950, vy: 0 }, { x: a.tx - 11, y: bx.y - 50, w: 22, h: 46, vx: 0, vy: 950 }); sfx('slash'); a.state = 'idle'; a.nextSpawn = a.t + 0.3; }
+          }
+        }
+        if (pat === 3) {
+          a.ang += dt * (a.t < 0.8 ? 0.6 : 1.9 + b.turn * 0.05);
+          if (a.t > 0.8 && a.t < a.dur - 0.5) {
+            const cx = bx.x + bx.w / 2, cy = bx.y + bx.h / 2, ex = cx + Math.cos(a.ang) * 200, ey = cy + Math.sin(a.ang) * 200;
+            const vx = ex - cx, vy = ey - cy, k = Math.max(0, Math.min(1, ((H.x - cx) * vx + (H.y - cy) * vy) / (vx * vx + vy * vy)));
+            if (live() && Math.hypot(cx + vx * k - H.x, cy + vy * k - H.y) < 6) hurt();
+          }
+          if (a.t >= a.nextSpawn && a.t < a.dur - 1.3) { a.nextSpawn = a.t + 1.0; fist(H.x, false); }
+        }
+        b.warns.forEach(w => { w.t += dt; if (w.t >= 0.55 && !w.done) { w.done = true; b.rects.push({ x: w.x - 13, y: bx.y - 70, w: 26, h: 40, vx: 0, vy: 680, fist: true, stomp: w.stomp }); } });
+        b.warns = b.warns.filter(w => !w.done);
+        b.rects.forEach(r => {
+          r.x += r.vx * dt; r.y += r.vy * dt;
+          if (r.stomp && r.y + r.h >= IN.b + 4) {
+            r.dead = true; sfx('thud'); a.booms.push({ x: r.x + r.w / 2, y: IN.b, t: 0, s: 2 });
+            b.rects.push({ x: r.x + r.w / 2 - 6, y: IN.b - 14, w: 12, h: 18, vx: -230, vy: 0, kind: 'wave' }, { x: r.x + r.w / 2 - 6, y: IN.b - 14, w: 12, h: 18, vx: 230, vy: 0, kind: 'wave' });
+          }
+          const nx = Math.max(r.x, Math.min(H.x, r.x + r.w)), ny = Math.max(r.y, Math.min(H.y, r.y + r.h));
+          if (!r.dead && live() && Math.hypot(nx - H.x, ny - H.y) < 6) { if (!r.kind) r.dead = true; hurt(); }
+        });
+        b.rects = b.st === 'dodge' ? b.rects.filter(r => !r.dead && r.y < 490 && r.x > bx.x - 90 && r.x < bx.x + bx.w + 120) : [];
+      }
+      a.booms.forEach(o => o.t += dt); a.booms = a.booms.filter(o => o.t < 0.3);
+      const dx = (keys.right ? 1 : 0) - (keys.left ? 1 : 0), dy = (keys.down ? 1 : 0) - (keys.up ? 1 : 0), l = Math.hypot(dx, dy) || 1;
+      if (b.st === 'dodge') {
+        b.heart.x = Math.max(bx.x + 12, Math.min(bx.x + bx.w - 12, b.heart.x + dx / l * 150 * dt));
+        b.heart.y = Math.max(bx.y + 12, Math.min(bx.y + bx.h - 12, b.heart.y + dy / l * 150 * dt));
+      }
+      if (b.st === 'dodge' && a.t > a.dur) { b.bullets = []; b.rects = []; b.warns = []; b.st = 'afterDodge'; b.t = 0; b.boxW = 380; b.turn++; }
+      break;
+    }
+    case 'afterDodge':
+      if (b.t > 0.45) { b.st = 'menu'; kbSay(kbSpareable() ? '* КСС опустил кулаки. Он ждёт твоего решения.' : b.phase === 1 ? '* КСС целится ровно и спокойно.' : b.mercy > 0 ? '* КСС колеблется.' : '* КСС тяжело дышит и сжимает кулаки.'); }
+      break;
+    case 'heartBreak':
+      if (!b.hit && b.t > 0.6) { b.hit = true; sfx('break'); for (let i = 0; i < 7; i++) b.shards.push({ x: b.heart.x, y: b.heart.y, vx: (Math.random() - 0.5) * 220, vy: -80 - Math.random() * 120 }); }
+      b.shards.forEach(s => { s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 400 * dt; });
+      if (b.t > 2.4) { b.st = 'gameover'; b.t = 0; b.tip = { text: 'Не сдавайся! Подожди, я тебя подлечу — и попробуем ещё раз!', t: 0, hold: 0 }; b.tips = []; }
+      break;
+    case 'fade':
+      b.eAlpha = Math.max(0, 1 - b.t / 1.4);
+      b.dust.forEach(d => { d.x += d.vx * dt; d.y += d.vy * dt; d.a = Math.max(0, 1 - b.t / 1.6); });
+      if (b.t > 1.8) { b.st = 'winText'; kbSay('* ВЫ ПОБЕДИЛИ!\n* Получено 20 EXP и 30 золота.'); b.tips = ['Он рассыпался... Идём освободим пленного.']; b.tip = null; }
+      break;
+  }
+}
+function drawKB() {
+  const b = kb;
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 640, 480);
+  drawFumoPanel(b);
+  if (b.st === 'gameover') {
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 34px "Courier New", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('НЕ СДАВАЙСЯ!', 406, 210);
+    ctx.font = '16px "Courier New", monospace'; ctx.fillStyle = '#aaa'; ctx.fillText('Z — попробовать снова', 406, 262); ctx.textAlign = 'left';
+    return;
+  }
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 14px "Courier New", monospace'; ctx.fillText('КСС', 215, 14);
+  ctx.font = 'bold 10px "Courier New", monospace'; ctx.fillStyle = '#9aa5b5';
+  ctx.fillText(b.phase === 1 ? 'ОРУЖ.' : 'HP', 215, 34);
+  ctx.fillStyle = '#333'; ctx.fillRect(255, 33, 86, 10); ctx.fillStyle = b.phase === 1 ? '#d82' : '#2c2'; ctx.fillRect(255, 33, Math.round(86 * b.ehp / b.emax), 10);
+  ctx.strokeStyle = '#667'; ctx.lineWidth = 1; ctx.strokeRect(255.5, 33.5, 85, 9);
+  if (b.phase === 2) { ctx.fillStyle = '#9aa5b5'; ctx.fillText('ДОВЕРИЕ', 215, 50); for (let i = 0; i < 2; i++) { ctx.fillStyle = b.mercy > i ? '#ff0' : '#3a3f4a'; const x = 275 + i * 18; ctx.fillRect(x + 3, 50, 4, 4); ctx.fillRect(x, 53, 10, 4); ctx.fillRect(x + 3, 57, 4, 4); } }
+  else { ctx.fillStyle = '#c86'; ctx.fillText('ПОЩАДА НЕВОЗМОЖНА', 215, 50); }
+  if (b.eAlpha > 0) {
+    ctx.globalAlpha = b.eAlpha;
+    const sx = b.enemyShake > 0 ? Math.round(Math.sin(b.t * 60) * 6) : 0, bob = b.st === 'leave' ? Math.round(Math.abs(Math.sin(b.t * 9)) * 3) : Math.round(Math.sin(b.t * 2) * 2);
+    const rec = b.st === 'dodge' && b.phase === 1 && b.atk && b.atk.flash > 0.03 ? -3 : 0;
+    const lunge = b.st === 'dodge' && b.phase === 2 ? Math.round(Math.sin(b.t * 8) * 3) : 0;
+    const keep = b.ex; b.ex = keep + sx;
+    drawKSSRig(b.ex + lunge, 190 - bob + rec, 5, kssFightPose(b.t, b.phase === 2));
+    if (b.phase === 1 && !['spareTalk', 'leave', 'fade', 'winText', 'gameover', 'intro', 'disarm'].includes(b.st)) drawGun(b);
+    b.ex = keep; ctx.globalAlpha = 1;
+  }
+  if (b.gun) { ctx.save(); ctx.translate(Math.round(b.gun.x), Math.round(b.gun.y)); ctx.rotate(b.gun.r); ctx.fillStyle = '#16161c'; ctx.fillRect(-10, -4, 20, 8); ctx.fillRect(-4, 4, 7, 12); ctx.fillStyle = '#3a3a46'; ctx.fillRect(-10, -4, 20, 2); ctx.restore(); }
+  b.dust.forEach(d => { ctx.fillStyle = 'rgba(230,235,240,' + d.a + ')'; ctx.fillRect(Math.round(d.x), Math.round(d.y), 4, 4); });
+  if (b.st === 'fightAnim' && b.t < 0.45 && b.dmgNum && !b.dmgNum.miss) { const p = b.t / 0.45; ctx.strokeStyle = '#ffd0d0'; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(350, 50); ctx.lineTo(350 + 110 * p, 50 + 140 * p); ctx.stroke(); }
+  if (b.dmgNum) { const d = b.dmgNum; ctx.font = 'bold 30px "Courier New", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineWidth = 5; ctx.strokeStyle = '#000'; ctx.strokeText(String(d.v), 405, 50 - Math.min(1, d.t * 3) * 12); ctx.fillStyle = d.miss ? '#aaa' : '#f22'; ctx.fillText(String(d.v), 405, 50 - Math.min(1, d.t * 3) * 12); ctx.textAlign = 'left'; }
+  if (b.bubble && (b.st === 'enemyTalk' || b.st === 'spareTalk')) {
+    const FB = fitWrap(b.bubble.text, 130, 150, 14, 9, 1.3), lines = FB.lines, h = lines.length * FB.lh + 16;
+    ctx.fillStyle = '#fff'; ctx.fillRect(478, 24, 148, h); ctx.beginPath(); ctx.moveTo(478, 50); ctx.lineTo(462, 58); ctx.lineTo(478, 66); ctx.fill();
+    ctx.fillStyle = '#000'; ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+    let m = Math.floor(b.bubble.t); lines.forEach((ln, i) => { ctx.fillText(ln.slice(0, Math.max(0, m)), 486, 32 + i * FB.lh); m -= ln.length + 1; });
+  }
+  const bx = b.box;
+  ctx.fillStyle = '#000'; ctx.fillRect(bx.x, bx.y, bx.w, bx.h);
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 4; ctx.strokeRect(bx.x + 2, bx.y + 2, bx.w - 4, bx.h - 4);
+  ctx.strokeStyle = '#2a3140'; ctx.lineWidth = 1; ctx.strokeRect(bx.x + 6.5, bx.y + 6.5, bx.w - 13, bx.h - 13);
+  if (b.st === 'dodge') {
+    const a = b.atk;
+    const IN = { l: bx.x + 8, r: bx.x + bx.w - 8, t: bx.y + 8, b: bx.y + bx.h - 8 };
+    ctx.save(); ctx.beginPath(); ctx.rect(bx.x + 4, bx.y + 4, bx.w - 8, bx.h - 8); ctx.clip();
+    if (b.phase === 1 && a.state === 'aim') {
+      const mzl = muzzle(b), k = Math.min(1, a.at / 0.55), ang = Math.atan2(a.ty - mzl.y, a.tx - mzl.x);
+      let x = mzl.x, y = mzl.y, vx = Math.cos(ang) * 4, vy = Math.sin(ang) * 4, inn = false, bn = a.pat === 0 ? 3 : 2; const pts = [[x, y]];
+      for (let i = 0; i < 260 && bn >= 0; i++) {
+        x += vx; y += vy; if (!inn && x > IN.l && x < IN.r && y > IN.t && y < IN.b) inn = true;
+        if (inn && (x < IN.l || x > IN.r)) { vx = -vx; pts.push([x, y]); bn--; }
+        if (inn && (y < IN.t || y > IN.b)) { vy = -vy; pts.push([x, y]); bn--; }
+      }
+      pts.push([x, y]);
+      ctx.setLineDash([6, 6]); ctx.strokeStyle = 'rgba(255,60,60,' + (0.25 + 0.45 * k) + ')'; ctx.lineWidth = 2; ctx.beginPath(); pts.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1])); ctx.stroke(); ctx.setLineDash([]);
+    }
+    a.clouds.forEach(c => {
+      const r = kbCloudR(c), al = c.t > 2.2 ? Math.max(0, 1 - (c.t - 2.2) / 0.4) : 1;
+      for (let i = 0; i < 9; i++) { const an = i * 0.7 + c.t * 0.8, d = r * 0.45 * ((i % 3) / 2), q = r * (0.55 + 0.15 * Math.sin(c.t * 3 + i)); ctx.fillStyle = 'rgba(120,220,90,' + (0.22 * al) + ')'; ctx.fillRect(Math.round(c.x + Math.cos(an) * d - q / 2), Math.round(c.y + Math.sin(an) * d - q / 2), Math.round(q), Math.round(q)); }
+      ctx.fillStyle = 'rgba(170,255,140,' + (0.35 * al) + ')'; ctx.fillRect(Math.round(c.x - r * 0.3), Math.round(c.y - r * 0.3), Math.round(r * 0.6), Math.round(r * 0.6));
+    });
+    a.grens.forEach(n => {
+      ctx.setLineDash([4, 4]); ctx.strokeStyle = 'rgba(255,80,80,0.7)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(n.tx, n.ty, 22, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+    });
+    a.marks.forEach(m => {
+      if (!m.boom) {
+        const k = Math.min(1, m.t / 0.85), r = 30 - k * 8;
+        ctx.strokeStyle = 'rgba(255,60,60,' + (0.5 + 0.5 * k) + ')'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(m.x, m.y, r, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = 'rgba(255,60,60,' + (0.25 * k) + ')'; ctx.beginPath(); ctx.arc(m.x, m.y, 25 * k, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#ff5050'; ctx.fillRect(Math.round(m.x) - 1, Math.round(m.y - r - 4), 2, 8); ctx.fillRect(Math.round(m.x) - 1, Math.round(m.y + r - 4), 2, 8); ctx.fillRect(Math.round(m.x - r - 4), Math.round(m.y) - 1, 8, 2); ctx.fillRect(Math.round(m.x + r - 4), Math.round(m.y) - 1, 8, 2);
+      } else { const q = (m.t - 0.85) / 0.25; ctx.fillStyle = 'rgba(255,' + Math.round(220 - q * 120) + ',80,' + (1 - q) + ')'; ctx.beginPath(); ctx.arc(m.x, m.y, 25 + q * 6, 0, Math.PI * 2); ctx.fill(); }
+    });
+    if (b.phase === 2) {
+      b.warns.forEach(w => { ctx.fillStyle = 'rgba(255,60,60,' + (0.25 + 0.5 * Math.min(1, w.t / 0.55)) + ')'; ctx.fillRect(Math.round(w.x) - 13, bx.y + 4, 26, bx.h - 8); });
+      if (a.pat === 2 && a.state === 'warn') { const k = 0.2 + 0.5 * Math.min(1, a.at / 0.8); ctx.fillStyle = 'rgba(255,60,60,' + k + ')'; ctx.fillRect(bx.x + 4, Math.round(a.ty) - 11, bx.w - 8, 22); ctx.fillRect(Math.round(a.tx) - 11, bx.y + 4, 22, bx.h - 8); }
+      if (a.pat === 3 && a.t < a.dur - 0.5) {
+        const cx = bx.x + bx.w / 2, cy = bx.y + bx.h / 2, ex = cx + Math.cos(a.ang) * 200, ey = cy + Math.sin(a.ang) * 200, on = a.t > 0.8;
+        ctx.lineCap = 'butt'; ctx.strokeStyle = on ? '#fff' : 'rgba(255,60,60,0.5)'; ctx.lineWidth = on ? 8 : 4; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(ex, ey); ctx.stroke();
+        if (on) { ctx.strokeStyle = '#ff4040'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(ex, ey); ctx.stroke(); }
+        ctx.fillStyle = '#2a2a34'; ctx.fillRect(cx - 7, cy - 7, 14, 14); ctx.fillStyle = '#ff4040'; ctx.fillRect(cx - 3, cy - 3, 6, 6);
+      }
+    }
+    a.booms.forEach(o => { const q = o.t / 0.3; ctx.fillStyle = 'rgba(255,230,140,' + (1 - q) + ')'; const r = (o.s === 2 ? 14 : 6) + q * (o.s === 2 ? 18 : 8); ctx.fillRect(Math.round(o.x - r), Math.round(o.y - r / 2), Math.round(r * 2), Math.round(r)); });
+    ctx.restore();
+    a.grens.forEach(n => {
+      const k = Math.min(1, n.t / 0.65), x = n.x0 + (n.tx - n.x0) * k, y = n.y0 + (n.ty - n.y0) * k - Math.sin(Math.PI * k) * 70;
+      ctx.save(); ctx.translate(Math.round(x), Math.round(y)); ctx.rotate(n.t * 9); ctx.fillStyle = '#3f5a3f'; ctx.fillRect(-4, -6, 8, 12); ctx.fillStyle = '#c8a020'; ctx.fillRect(-4, -2, 8, 2); ctx.fillStyle = '#8a8a8a'; ctx.fillRect(-2, -8, 4, 3); ctx.restore();
+    });
+  }
+  b.bullets.forEach(u => {
+    const m = Math.hypot(u.vx, u.vy) || 1, ux = u.vx / m, uy = u.vy / m;
+    ctx.strokeStyle = '#ffb040'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(u.x - ux * 16, u.y - uy * 16); ctx.lineTo(u.x, u.y); ctx.stroke();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(u.x - ux * 8, u.y - uy * 8); ctx.lineTo(u.x, u.y); ctx.stroke();
+  });
+  b.rects.forEach(r => {
+    ctx.save();
+    if (!r.fist) { ctx.beginPath(); ctx.rect(bx.x + 4, bx.y + 4, bx.w - 8, bx.h - 8); ctx.clip(); }
+    ctx.fillStyle = '#fff'; ctx.fillRect(Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h));
+    if (r.kind === 'gas') ctx.fillStyle = '#bfffb0'; if (r.kind === 'gas') ctx.fillRect(Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h));
+    ctx.fillStyle = r.fist ? '#e6eaf2' : r.kind === 'gas' ? '#5cc048' : r.kind === 'wave' ? '#ffd860' : '#ffd0b0'; ctx.fillRect(Math.round(r.x) + 2, Math.round(r.y) + 2, Math.round(r.w) - 4, Math.round(r.h) - 4);
+    if (r.fist) { ctx.fillStyle = '#16171c'; ctx.fillRect(Math.round(r.x), Math.round(r.y) + Math.round(r.h) - 10, Math.round(r.w), 10); }
+    ctx.restore();
+  });
+  const txtStates = ['menu', 'resultText', 'winText', 'intro', 'spareTalk', 'leave', 'disarm'];
+  if (txtStates.includes(b.st)) boxText(b.text, bx.x + 20, bx.y + 18, bx.w - 40, b.typed);
+  ctx.font = 'bold 20px "Courier New", monospace'; ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+  const listRow = (i, label, col, sel) => { ctx.fillStyle = col || '#fff'; ctx.fillText('* ' + label, bx.x + 58, bx.y + 22 + i * 32); if (sel) drawHeart(bx.x + 34, bx.y + 33 + i * 32, 3); };
+  if (b.st === 'fightTgt' || b.st === 'actTgt') listRow(0, 'КСС', kbSpareable() ? '#ff0' : '#fff', true);
+  if (b.st === 'actList') (b.phase === 1 ? ['Проверить', 'Отвлечь'] : ['Проверить', 'Поговорить', 'Напомнить']).forEach((t, i) => listRow(i, t, '#fff', b.sub === i));
+  if (b.st === 'mercyList') { listRow(0, 'Пощадить', kbSpareable() ? '#ff0' : '#fff', b.sub === 0); listRow(1, 'Бежать', '#fff', b.sub === 1); }
+  if (b.st === 'fightBar') {
+    const g = ctx.createLinearGradient(bx.x, 0, bx.x + bx.w, 0); g.addColorStop(0, '#222'); g.addColorStop(0.5, '#fff'); g.addColorStop(1, '#222');
+    ctx.fillStyle = g; ctx.fillRect(bx.x + 12, bx.y + 20, bx.w - 24, bx.h - 40);
+    ctx.fillStyle = '#000'; for (let i = 0; i < 9; i++) ctx.fillRect(bx.x + 24 + i * 40, bx.y + 20, 4, bx.h - 40);
+    const px = bx.x + b.bar, fl = Math.floor(b.t * 12) % 2;
+    ctx.fillStyle = '#000'; ctx.fillRect(px - 6, bx.y + 12, 12, bx.h - 24); ctx.fillStyle = fl ? '#fff' : '#ff0'; ctx.fillRect(px - 3, bx.y + 14, 6, bx.h - 28);
+  }
+  if (b.st === 'dodge' && (b.inv <= 0 || Math.floor(b.inv * 12) % 2)) drawHeart(b.heart.x, b.heart.y, 3);
+  if (b.st === 'heartBreak') { if (b.t < 0.6) drawHeart(b.heart.x + Math.round(Math.sin(b.t * 80) * 2), b.heart.y, 3); else b.shards.forEach(s => { ctx.fillStyle = '#f00'; ctx.fillRect(Math.round(s.x), Math.round(s.y), 6, 6); }); }
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  ctx.font = 'bold 16px "Courier New", monospace'; ctx.fillStyle = '#fff'; ctx.fillText('ИГРОК', 215, 394); ctx.fillText('LV 1', 295, 394);
+  ctx.font = 'bold 12px "Courier New", monospace'; ctx.fillStyle = '#9aa5b5'; ctx.fillText('HP', 358, 398);
+  ctx.fillStyle = '#c00'; ctx.fillRect(382, 394, 90, 18); ctx.fillStyle = '#ff0'; ctx.fillRect(382, 394, Math.round(90 * b.hp / b.maxHp), 18);
+  ctx.strokeStyle = '#555'; ctx.lineWidth = 2; ctx.strokeRect(381, 393, 92, 20);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 16px "Courier New", monospace'; ctx.fillText(b.hp + ' / ' + b.maxHp, 482, 394);
+  ['БОЙ', 'ДЕЙСТВ.', 'ПОЩАДА'].forEach((name, i) => {
+    const x = 215 + i * 130, y = 425, sel = b.st === 'menu' && b.sel === i, col = sel ? '#ff0' : '#f80';
+    ctx.fillStyle = sel ? '#2a2400' : '#150c00'; ctx.fillRect(x, y, 120, 36); ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.strokeRect(x + 1.5, y + 1.5, 117, 33);
+    if (sel) drawHeart(x + 20, y + 18, 3); else drawIcon(i, x + 10, y + 8, col);
+    ctx.fillStyle = col; ctx.font = 'bold 15px "Courier New", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(name, x + 76, y + 19); ctx.textAlign = 'left';
+  });
+}
+
+TRACKS.kss = { bpm: 126, lead: 'square', leadVol: 0.06, bars: [
+  { bass: 40, arp: [52, 55, 59], mel: [64, null, 67, null, 64, null, 62, null] },
+  { bass: 38, arp: [50, 53, 57], mel: [62, null, 65, null, 62, null, 60, null] },
+  { bass: 36, arp: [48, 52, 55], mel: [60, null, 64, null, 67, null, 64, null] },
+  { bass: 37, arp: [49, 52, 56], mel: [61, null, 64, null, 61, 63, null, null] }
+] };
+TRACKS.kss2 = { bpm: 150, lead: 'sawtooth', leadVol: 0.05, bars: [
+  { bass: 38, arp: [50, 53, 57], mel: [69, null, 72, 69, null, 65, null, null] },
+  { bass: 36, arp: [48, 52, 55], mel: [67, null, 70, 67, null, 64, null, null] },
+  { bass: 34, arp: [46, 50, 53], mel: [65, null, 69, 65, null, 62, null, null] },
+  { bass: 35, arp: [47, 51, 54], mel: [66, 68, 70, null, 72, null, 70, null] }
+] };
+TRACKS.chase = { bpm: 168, lead: 'sawtooth', leadVol: 0.05, bars: [
+  { bass: 36, arp: [48, 51, 55], mel: [72, null, 72, null, 70, null, 67, null] },
+  { bass: 36, arp: [48, 51, 55], mel: [72, null, 75, null, 72, null, 70, null] },
+  { bass: 34, arp: [46, 50, 53], mel: [70, null, 70, null, 67, null, 65, null] },
+  { bass: 35, arp: [47, 51, 54], mel: [67, null, 70, null, 72, 74, 75, null] }
+] };
+
+// ---- конец погони: узкий выход ----
+(function buildChaseEnd() {
+  const g = bg.getContext('2d'), yel = '#c8a030';
+  Rr(g, 8800, 18, 100, 278, '#1c2220'); Rr(g, 8800, 352, 100, 48, '#1c2220'); Rr(g, 8800, 296, 100, 56, '#06090a');
+  Rr(g, 8796, 290, 108, 6, yel); Rr(g, 8796, 352, 108, 6, yel); Rr(g, 8796, 18, 6, 272, '#4a5450'); Rr(g, 8898, 18, 6, 272, '#4a5450');
+  for (let y = 24; y < 290; y += 22) { Rr(g, 8802, y, 6, 11, '#16191a'); }
+  Rr(g, 8904, 18, 196, 214, '#222927'); Rr(g, 8904, 144, 196, 7, '#3a4642');
+  Rr(g, 8812, 250, 76, 24, '#124a22'); g.fillStyle = '#7dffa0'; g.font = 'bold 13px "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('ВЫХОД', 8850, 262); g.textAlign = 'left';
+  Rr(g, 8920, 90, 160, 30, '#d8d4c4'); g.fillStyle = '#2a2820'; g.font = 'bold 14px "Courier New", monospace'; g.textAlign = 'center'; g.fillText('ШЛЮЗ  ·  ДАЛЬШЕ', 9000, 105); g.textAlign = 'left';
+})();
+WALK.push([8800, 300, 9040, 350]);
+OBJECTS.push({ y: 396, draw: g => {
+  if (!inChase) return;
+  chaseObs.forEach(o => {
+    const r = o.r, x = r[0], y = r[1], w = r[2] - r[0], h = r[3] - r[1];
+    if (!o.smashed) {
+      Rr(g, x, y + h - 30, w, 8, '#4a4034'); Rr(g, x + 2, y + h - 22, 6, 22, '#3a3228'); Rr(g, x + w - 8, y + h - 22, 6, 22, '#3a3228');
+      Rr(g, x + 4, y + h - 40, w - 8, 10, '#6b6a58'); Rr(g, x + 8, y + h - 50, 22, 10, '#3a4a5a');
+    } else {
+      [[0, 46, 20, 5], [14, 40, 22, 5], [30, 48, 18, 5], [6, 34, 6, 6], [40, 38, 8, 6]].forEach(p => Rr(g, x + p[0], y + h - p[1], p[2], p[3], '#4a4034'));
+      Rr(g, x + 4, y + h - 8, 40, 6, '#6b6a58');
+    }
+  });
+} });
+OBJECTS.push({ y: 342, draw: g => { if (inChase && chase) drawAblivka(g, Math.round(chase.x), 342, worldClock, { run: chase.state === 'run', shake: chase.state === 'stuck' }); } });
+const CHASE_OBS = [[7880, 300, 7936, 396], [8130, 246, 8186, 330], [8390, 296, 8446, 396], [8620, 246, 8676, 330]];
+function beginChase() {
+  qs = null; inChase = true;
+  chaseObs.forEach(o => { const i = BLOCK.indexOf(o.r); if (i >= 0) BLOCK.splice(i, 1); });
+  chaseObs = CHASE_OBS.map(r => ({ r: r.slice(), smashed: false })); chaseObs.forEach(o => BLOCK.push(o.r));
+  chase = { x: 7430, t: 0, state: 'run', v: 108 };
+  startMusic('chase');
+}
+function kssAfter(res) {
+  const L = res === 'kill'
+    ? ['КСС падает на колени и рассыпается прахом. Красные очки со звоном катятся по полу.', { n: 'Фумо', t: '...Не хочу на это смотреть. Давай поможем пленному.' }]
+    : ['КСС молча роняет перчатки на пол, разворачивается и уходит в тёмный коридор.', { n: 'Фумо', t: 'Он правда ушёл! Видишь, и такие умеют остановиться. Давай поможем пленному.' }];
+  openDialog(L.concat([{ n: 'Фумо', t: 'Скорее! Перекрой газ — вентиль сбоку на баллоне!' }]), () => { qs = { st: 'valve', t: 0, ph: 'walk1', wp: [[585, 392], [585, 344]] }; });
+}
+function drawValve(g, x, y) {
+  Rr(g, x - 10, y - 2, 8, 5, '#6a6a6a'); Rr(g, x - 10, y - 2, 8, 1, '#9a9a9a');
+  g.save(); g.translate(x, y); g.rotate(valveAng);
+  g.fillStyle = '#a02a2a'; g.fillRect(-8, -1, 16, 3); g.fillRect(-1, -8, 3, 16);
+  g.fillStyle = '#c83a3a'; g.fillRect(-7, -7, 14, 2); g.fillRect(-7, 5, 14, 2); g.fillRect(-7, -7, 2, 14); g.fillRect(5, -7, 2, 14);
+  g.restore(); Rr(g, x - 2, y - 2, 4, 4, '#2a2a2a');
+}
+function qsWalk(q, dt) {
+  const w = q.wp[0]; if (!w) return true;
+  const tx = MX0 + w[0], ty = w[1], dx = tx - player.x, dy = ty - player.y, d = Math.hypot(dx, dy);
+  player.moving = true; player.phase += dt * 11;
+  if (d < 3) { player.x = tx; player.y = ty; q.wp.shift(); if (!q.wp.length) { player.moving = false; player.phase = 0; return true; } return false; }
+  const st = Math.min(d, 130 * dt); player.x += dx / d * st; player.y += dy / d * st;
+  player.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+  return false;
+}
+function mwaTalk() {
+  openDialog([{ n: 'MWA', t: '...Кха-кха... TFB? Ты меня... освободил? Странный день.' },
+    { n: 'MWA', t: 'Я им ничего не сказал. Но пока меня тащили сюда, я услышал разговор ласников.' },
+    { n: 'MWA', t: 'Код от ОРУЖЕЙНОЙ — 4 · 7 · 1 · 9. Запомни.' },
+    { n: 'Фумо', t: 'Записываю! Четыре, семь, один, девять!' },
+    { n: 'MWA', t: 'Уходи отсюда. Я проберусь через вентиляцию. И если услышишь тяжёлые шаги — не оборачивайся.' },
+    'MWA с трудом встаёт и скрывается в коридоре.',
+    'Ты получил КОД ОРУЖЕЙНОЙ: 4719.'], () => { haveCode = true; mwaFree = true; sfx('item'); qs = { st: 'mwa', t: 0 }; });
+}
+// ===== мини-бой: оливковый дождь =====
+let ob = null, obCount = 0;
+function startOB() {
+  for (const k in keys) keys[k] = false;
+  obCount++;
+  const bx = { x: 190, y: 262, w: 260, h: 138 };
+  ob = { st: 'intro', t: 0, hp: 20, box: bx, heart: { x: 320, y: bx.y + bx.h / 2 }, ol: [], inv: 0, sp: 0, shards: [], dur: 4.6,
+    say: ['ПОПАЛСЯ!!! ЛОВИ ОЛИВКИ!!!', 'ОЛИВКОВЫЙ ДОЖДЬ!!!', 'ЕШЬ ОЛИВКИ, НАРУШИТЕЛЬ!!!'][(obCount - 1) % 3] };
+  mode = 'obattle'; sfx('encounter');
+}
+function obSpawn(o) {
+  const b = o.box, big = Math.random() < 0.18, aim = Math.random() < 0.22;
+  const x = aim ? o.heart.x + (Math.random() - 0.5) * 30 : b.x + 8 + Math.random() * (b.w - 16);
+  o.ol.push({ x, y: b.y - 14 - Math.random() * 20, vx: (Math.random() - 0.5) * 50, vy: 210 + Math.random() * 170, r: big ? 8 : 5, blk: Math.random() < 0.3, red: Math.random() < 0.5, rot: Math.random() * 6 });
+}
+function updateOB(dt) {
+  const o = ob, b = o.box; o.t += dt; if (o.inv > 0) o.inv -= dt;
+  if (o.st === 'intro') { if (o.t > 1.1) { o.st = 'dodge'; o.t = 0; } return; }
+  if (o.st === 'dodge') {
+    const dx = (keys.right ? 1 : 0) - (keys.left ? 1 : 0), dy = (keys.down ? 1 : 0) - (keys.up ? 1 : 0), l = Math.hypot(dx, dy) || 1;
+    o.heart.x = Math.max(b.x + 12, Math.min(b.x + b.w - 12, o.heart.x + dx / l * 155 * dt));
+    o.heart.y = Math.max(b.y + 12, Math.min(b.y + b.h - 12, o.heart.y + dy / l * 155 * dt));
+    if (o.t < o.dur - 0.6) { o.sp -= dt; while (o.sp <= 0) { o.sp += 0.03; obSpawn(o); } }
+    o.ol.forEach(v => { v.x += v.vx * dt; v.y += v.vy * dt; v.vy += 160 * dt; v.rot += dt * 6;
+      if (v.x < b.x + 6 || v.x > b.x + b.w - 6) v.vx = -v.vx;
+      if (o.inv <= 0 && v.y > b.y && Math.hypot(v.x - o.heart.x, v.y - o.heart.y) < v.r + 4) { v.dead = true; o.hp -= 3; o.inv = 0.6; sfx('playerhit'); } });
+    o.ol = o.ol.filter(v => !v.dead && v.y < b.y + b.h + 20);
+    if (o.hp <= 0) { o.hp = 0; o.st = 'break'; o.t = 0; o.ol = []; sfx('break'); for (let i = 0; i < 7; i++) o.shards.push({ x: o.heart.x, y: o.heart.y, vx: (Math.random() - 0.5) * 220, vy: -80 - Math.random() * 120 }); }
+    else if (o.t > o.dur) { o.st = 'end'; o.t = 0; o.ol = []; sfx('heal'); }
+    return;
+  }
+  if (o.st === 'break') {
+    o.shards.forEach(q => { q.x += q.vx * dt; q.y += q.vy * dt; q.vy += 400 * dt; });
+    if (o.t > 2.2) { o.st = 'intro'; o.t = 0.5; o.hp = 20; o.shards = []; o.heart = { x: 320, y: b.y + b.h / 2 }; o.say = 'НЕ СДАВАЙСЯ! (Фумо подлечила тебя)'; }
+    return;
+  }
+  if (o.st === 'end' && o.t > 1.6) endOB();
+}
+function endOB() {
+  ob = null; mode = 'game'; gameFade = 1; for (const k in keys) keys[k] = false;
+  if (ab) { ab.stun = 2.6; if (ab.room === mz.id) { const px = player.x - MX0; ab.x = px < 320 ? Math.min(600, px + 150) : Math.max(40, px - 150); } }
+  openDialog([{ n: 'Фумо', t: obCount === 1 ? 'Фух, вырвались! Он запыхался от собственных оливок — беги, пока он не очухался!' : 'Опять оливки! Беги, беги, беги!' }]);
+}
+function drawOlive(x, y, v) {
+  ctx.save(); ctx.translate(Math.round(x), Math.round(y)); ctx.rotate(v.rot);
+  const r = v.r, c = v.blk ? '#24202a' : '#6b7a22', h = v.blk ? '#4a4452' : '#a3b04a';
+  ctx.fillStyle = c; ctx.fillRect(-r + 1, -r - 1, r * 2 - 2, r * 2 + 2); ctx.fillRect(-r, -r + 1, r * 2, r * 2 - 2);
+  ctx.fillStyle = h; ctx.fillRect(-r + 2, -r + 1, Math.max(2, r / 2), Math.max(2, r / 2));
+  if (v.red) { ctx.fillStyle = '#d23c2a'; ctx.fillRect(-Math.ceil(r / 3), -r - 1, Math.ceil(r / 3) * 2, Math.max(2, Math.ceil(r / 2))); }
+  ctx.restore();
+}
+function drawOB() {
+  const o = ob, b = o.box, t = o.t;
+  ctx.imageSmoothingEnabled = false; ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 640, 480);
+  ctx.save(); ctx.translate(320, 216); ctx.scale(2, 2);
+  drawAblivka(ctx, 0, 0, worldClock + t, { run: o.st === 'dodge', shake: o.st === 'intro' });
+  ctx.restore();
+  if (o.st === 'dodge') for (let i = 0; i < 2; i++) { const k = (t * 4 + i * 0.5) % 1; drawOlive(320 + (i ? 70 : -70), 140 - k * 60, { r: 6, rot: t * 8, red: true }); }
+  ctx.font = 'bold 14px "Courier New", monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillStyle = '#fff'; ctx.fillText('ABLIVKA', 24, 18);
+  if (o.st === 'intro' || o.st === 'dodge' && t < 0.8) {
+    const FB = fitWrap(o.say, 150, 90, 14, 9, 1.3), hh = FB.lines.length * FB.lh + 16;
+    ctx.fillStyle = '#fff'; ctx.fillRect(452, 40, 166, hh); ctx.beginPath(); ctx.moveTo(452, 60); ctx.lineTo(436, 68); ctx.lineTo(452, 76); ctx.fill();
+    ctx.fillStyle = '#000'; ctx.font = 'bold ' + FB.fs + 'px "Courier New", monospace'; FB.lines.forEach((ln, i) => ctx.fillText(ln, 460, 48 + i * FB.lh));
+  }
+  ctx.fillStyle = '#000'; ctx.fillRect(b.x, b.y, b.w, b.h);
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 4; ctx.strokeRect(b.x + 2, b.y + 2, b.w - 4, b.h - 4);
+  ctx.save(); ctx.beginPath(); ctx.rect(b.x + 4, b.y + 4, b.w - 8, b.h - 8); ctx.clip();
+  o.ol.forEach(v => drawOlive(v.x, v.y, v));
+  ctx.restore();
+  o.ol.forEach(v => { if (v.y < b.y) drawOlive(v.x, v.y, v); });
+  if (o.st === 'dodge' && (o.inv <= 0 || Math.floor(o.inv * 12) % 2)) drawHeart(o.heart.x, o.heart.y, 3);
+  if (o.st === 'intro') drawHeart(o.heart.x, o.heart.y, 3);
+  o.shards.forEach(q => { ctx.fillStyle = '#f00'; ctx.fillRect(Math.round(q.x), Math.round(q.y), 4, 4); });
+  if (o.st === 'end' || o.st === 'break') {
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 18px "Courier New", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(o.st === 'end' ? '* ABLIVKA выдохся!' : '* Ай!', 320, b.y + b.h / 2 - 10);
+    ctx.font = '14px "Courier New", monospace'; ctx.fillStyle = '#aaa'; ctx.fillText(o.st === 'end' ? 'Беги, пока он переводит дыхание!' : 'Фумо тебя подлечит...', 320, b.y + b.h / 2 + 16); ctx.textAlign = 'left';
+  }
+  const by = b.y + b.h + 22;
+  ctx.font = 'bold 16px "Courier New", monospace'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#fff'; ctx.fillText('HP', 222, by);
+  ctx.fillStyle = '#c00'; ctx.fillRect(254, by - 9, 80, 18); ctx.fillStyle = '#ff0'; ctx.fillRect(254, by - 9, Math.round(80 * o.hp / 20), 18);
+  ctx.fillStyle = '#fff'; ctx.fillText(o.hp + ' / 20', 344, by);
+  if (o.st === 'dodge') { const left = Math.max(0, o.dur - t); ctx.fillStyle = '#6b7a22'; ctx.fillRect(b.x, b.y - 8, Math.round(b.w * left / o.dur), 4); }
+}
+function abLocal(d) { return { N: [320, 196], S: [320, 456], W: [-10, 340], E: [650, 340] }[d]; }
+function updateAB(dt) {
+  if (dlg || qs || mz.fade) return;
+  const a = ab; a.tt += dt;
+  if (a.stun > 0) { a.stun -= dt; return; }
+  const behind = trail.length - a.i, sp = 124 + Math.min(40, behind * 10);
+  let tx, ty;
+  if (a.i < trail.length) { const p = abLocal(trail[a.i].d); tx = p[0]; ty = p[1]; } else { tx = player.x - MX0; ty = player.y; }
+  const dx = tx - a.x, dy = ty - a.y, dist = Math.hypot(dx, dy) || 1;
+  if (a.i < trail.length && dist < 16) {
+    const e = trail[a.i], dest = MZG[e.from][e.d], op = MZOPP[e.d];
+    const pos = { W: [50, 340], E: [590, 340], N: [320, 214], S: [320, 420] }[op];
+    a.room = dest; a.x = pos[0]; a.y = pos[1]; a.i++;
+    if (dest === mz.id) sfx('thud');
+  } else { const st = Math.min(dist, sp * dt); a.x += dx / dist * st; a.y += dy / dist * st; a.y = Math.max(200, Math.min(430, a.y)); }
+  a.step = (a.step || 0) - dt;
+  if (a.i >= trail.length - 1 && a.step <= 0) { a.step = a.room === mz.id ? 0.55 : 0.95; sfx('thud'); }
+  if (a.room === mz.id) {
+    if (a.i === trail.length) qShake = (Math.random() - 0.5) * 3;
+    if (Math.abs(a.x - (player.x - MX0)) < 42 && Math.abs(a.y - player.y) < 40) {
+      sfx('playerhit'); startOB();
+    }
+  }
+}
+function updateMaze(dt) {
+  qShake = 0;
+  if (valveOff && gasK > 0) gasK = Math.max(0, gasK - dt / 1.6);
+  intDeb.forEach(d => { if (d.rest) return; d.vy += 900 * dt; d.x += d.vx * dt; d.y += d.vy * dt; d.r += d.vr * dt; if (d.x > 600) { d.x = 600; d.vx = -d.vx * 0.4; } if (d.y > d.fy) { d.y = d.fy; d.vy = -d.vy * 0.35; d.vx *= 0.55; d.vr *= 0.5; if (Math.abs(d.vy) < 40) { d.rest = true; d.r = Math.round(d.r / (Math.PI / 2)) * (Math.PI / 2) + (Math.random() - 0.5) * 0.3; } } });
+  intDust.forEach(d => { d.t += dt; d.x += d.vx * dt; d.y += d.vy * dt; d.vx *= 0.97; });
+  intDust = intDust.filter(d => d.t < d.life);
+  if (ab && player.x >= 9200) updateAB(dt);
+  if (!kpzEntered && !dlg && player.x > 5004 && player.x < 5046 && player.y < 168) {
+    kpzEntered = true; player.moving = false; player.phase = 0;
+    openDialog(['Дверь приоткрыта. На табличке: «КПЗ».', { n: 'Фумо', t: 'Из щели тянет холодом... Заглянем?' }],
+      () => startTrans(6070, 330, 'right', () => { startMusic('kpz'); if (!kpzSeen) openDialog(['Дверь за спиной осталась приоткрытой.', 'Ты на пропускном пункте КПЗ.']); }));
+    return false;
+  }
+  if (!dlg && !qs && !chase && player.x > 6040 && player.x < 6072 && player.y < 200 && !trans) {
+    kpzEntered = false; player.moving = false; player.phase = 0;
+    startTrans(5025, 214, 'down', () => { startMusic('hall'); });
+    return false;
+  }
+  if (qs) {
+    const q = qs;
+    if (q.st === 'mwa') {
+      if (dlg) return false;
+      q.t += dt; mwaX = 470 - q.t * 230; player.moving = false; player.phase = 0;
+      if (mwaX < -60) { q.st = 'rumble'; q.t = 0; sfx('quake'); }
+      return true;
+    }
+    if (q.st === 'rumble') {
+      qShake = (Math.random() - 0.5) * 8 * Math.min(1, q.t + 0.3);
+      if (dlg) return false;
+      q.t += dt; player.moving = false; player.phase = 0;
+      if (q.t > 1.6 && !q.said) {
+        q.said = true;
+        openDialog(['Пол вздрагивает. С потолка сыплется бетонная крошка. Лампа бешено раскачивается.',
+          { n: 'Фумо', t: 'Землетрясение?! Нет... это шаги! Тяжёлые шаги прямо за дверью!' }], () => {
+            q.st = 'ab'; q.t = 0; q.abx = -60; q.aby = 0; q.said = false; q.land = false; intBroken = true; sfx('boom'); sfx('crash');
+            const cols = ['#2e3633', '#2e3633', '#c8a030', '#16191a', '#6a7470', '#4a5450'];
+            for (let i = 0; i < 26; i++) { const sz = 6 + Math.floor(Math.random() * 4) * 3; intDeb.push({ x: 16 + Math.random() * 20, y: 110 + Math.random() * 120, vx: 120 + Math.random() * 420, vy: -260 + Math.random() * 260, r: 0, vr: (Math.random() - 0.5) * 18, w: sz, h: Math.max(3, Math.round(sz * (0.4 + Math.random() * 0.6))), c: cols[i % cols.length], fy: 250 + Math.random() * 120, rest: false }); }
+            for (let i = 0; i < 18; i++) intDust.push({ x: 20 + Math.random() * 40, y: 120 + Math.random() * 220, vx: 30 + Math.random() * 140, vy: (Math.random() - 0.5) * 40, r: 10 + Math.random() * 16, t: 0, life: 1.2 + Math.random() * 0.8 });
+          });
+      }
+      return !dlg;
+    }
+    if (q.st === 'valve') {
+      if (dlg) return false;
+      q.t += dt;
+      if (q.ph === 'walk1') { if (qsWalk(q, dt)) { q.ph = 'turn'; q.t = 0; player.dir = 'left'; } }
+      else if (q.ph === 'turn') {
+        player.dir = 'left'; player.moving = false;
+        if (q.t < 1.7) { valveAng += dt * 7; q.sq = (q.sq || 0) - dt; if (q.sq <= 0) { q.sq = 0.35; sfx('squeak'); } }
+        if (q.t > 0.7 && !valveOff) { valveOff = true; sfx('powerdown'); }
+        if (q.t > 2.0) { q.ph = 'walk2'; q.t = 0; q.wp = [[585, 392], [526, 392], [526, 352]]; }
+      } else if (q.ph === 'walk2') { if (qsWalk(q, dt)) { q.ph = 'cut'; q.t = 0; player.dir = 'left'; } }
+      else if (q.ph === 'cut') {
+        player.dir = 'left';
+        if (q.t > 0.3 && !q.c1) { q.c1 = true; sfx('slash'); }
+        if (q.t > 0.75 && !q.c2) { q.c2 = true; sfx('slash'); mwaCut = true; }
+        if (q.t > 1.4) { qs = null; mwaTalk(); }
+      }
+      return true;
+    }
+    if (q.st === 'stuck') {
+      if (dlg) return false;
+      q.t += dt; player.moving = false; player.phase = 0;
+      if (q.t > 0.9 && !q.a) { q.a = true; sfx('thud'); sfx('quake'); stopMusic(0.2); abStuck = { t: 0 }; stuckRect = [6690, 120, 6780, 250]; BLOCK.push(stuckRect); }
+      if (abStuck) { abStuck.t += dt; qShake = Math.sin(worldClock * 50) * Math.max(0, 2.5 - abStuck.t * 2); }
+      if (q.t > 2.4 && !q.said) {
+        q.said = true;
+        openDialog(['ABLIVKA с разгону влетает в узкий дверной проём — и застревает намертво.',
+          { n: 'ABLIVKA', t: 'Э-э... Я... не... Эта дверь... неправильная!!' },
+          { n: 'Фумо', t: 'ПФФ... Хи-хи-хи! Он застрял, как оливка в бутылке!' },
+          { n: 'Фумо', t: 'Идём, пока не выбрался. Выход из КПЗ — арка слева. А код от оружейной у нас есть!' }], () => { qs = null; startMusic('kpz'); });
+      }
+      return !dlg;
+    }
+    if (q.st === 'ab' || q.st === 'abgo') {
+      qShake = q.st === 'ab' && q.t < 1.2 ? (Math.random() - 0.5) * 10 : 0;
+      if (dlg) return false;
+      q.t += dt; player.moving = false; player.phase = 0;
+      const kk = Math.min(1, q.t / 0.7); q.abx = -60 + kk * 230; q.aby = Math.sin(Math.PI * kk) * 46;
+      if (kk >= 1 && !q.land) { q.land = true; sfx('thud'); sfx('quake'); for (let i = 0; i < 12; i++) intDust.push({ x: 170 + (Math.random() - 0.5) * 60, y: 340 + Math.random() * 8, vx: (Math.random() - 0.5) * 160, vy: -10 - Math.random() * 20, r: 8 + Math.random() * 10, t: 0, life: 0.8 + Math.random() * 0.5 }); }
+      if (q.land && q.t < 1.1) qShake = (Math.random() - 0.5) * 8;
+      if (q.t > 1.6 && !q.said && q.st === 'ab') {
+        q.said = true;
+        openDialog(['Дверь вылетает вместе с косяком. Сквозь облако пыли в комнату вваливается ABLIVKA — проснувшийся и очень злой.',
+          { n: 'ABLIVKA', t: 'В МОЮ СМЕНУ НИКТО... НЕ ПРОЙДЁТ!!!' },
+          { n: 'Фумо', t: 'Это ABLIVKA! Он проснулся! БЕГИ!!!' },
+          { n: 'Фумо', t: 'Стена справа треснула — там пролом! Туда! А потом ищи выход из КПЗ — он не отстанет!' }],
+          () => { MZG[MZ_T].E = MZ_FAR; ab = { room: MZ_T, x: 170, y: 344, i: 0, tt: 0 }; trail = []; qs = null; abGone = true; startMusic('chase'); });
+      }
+      return !dlg;
+    }
+  }
+  if (inChase && chase) {
+    if (dlg) return false;
+    if (chase.state === 'run') {
+      chase.t += dt; chase.v = Math.min(142, 100 + chase.t * 5); chase.x += chase.v * dt;
+      qShake = Math.sin(worldClock * 45) * 1.6;
+      chaseObs.forEach(o => { if (!o.smashed && chase.x + 72 > o.r[0]) { o.smashed = true; const i = BLOCK.indexOf(o.r); if (i >= 0) BLOCK.splice(i, 1); sfx('thud'); } });
+      if (chase.x + 72 >= 8795) { chase.state = 'stuck'; chase.x = 8723; chase.t = 0; sfx('thud'); sfx('quake'); stopMusic(0.2); }
+      else if (chase.x + 72 >= player.x - 8) {
+        chase.state = 'caught'; sfx('playerhit');
+        startTrans(7620, 330, 'right', () => { chase = { x: 7430, t: 0, state: 'run', v: 108 }; chaseObs.forEach(o => { if (o.smashed) { o.smashed = false; if (BLOCK.indexOf(o.r) < 0) BLOCK.push(o.r); } }); startMusic('chase'); openDialog([{ n: 'Фумо', t: 'Он тебя почти раздавил! Я вернула нас назад — беги быстрее!' }]); });
+      }
+    } else if (chase.state === 'stuck') {
+      chase.t += dt; qShake = Math.sin(worldClock * 50) * Math.max(0, 2.5 - chase.t * 2);
+      if (chase.t > 1.2 && !chase.said) {
+        chase.said = true;
+        openDialog(['ABLIVKA с разгону влетает в узкий проём — и застревает намертво.',
+          { n: 'ABLIVKA', t: 'Э-э... Я... не... Эта дверь... неправильная!!' },
+          { n: 'Фумо', t: 'ПФФ... Хи-хи-хи! Он застрял, как оливка в бутылке!' },
+          { n: 'Фумо', t: 'Идём, пока не выбрался. Код у нас — КПЗ позади!' },
+          '— ПРОДОЛЖЕНИЕ СЛЕДУЕТ —'], () => { chase.state = 'end'; startMusic('loop'); });
+      }
+    }
+    return false;
+  }
+  if (player.x >= 9200) {
+    const lx = player.x - MX0;
+    if (mz.fade) {
+      const f = mz.fade; f.t += dt; player.moving = false; player.phase = 0;
+      if (f.t >= 0.25 && !f.sw) { f.sw = true; mz.id = f.id; player.x = MX0 + f.x; player.y = f.y; player.dir = f.dir; if (f.reset) { ab = { room: MZ_T, x: 170, y: 344, i: 0, tt: 0 }; trail = []; } }
+      if (f.t >= 0.5) { mz.fade = null; if (f.after) f.after(); }
+      return true;
+    }
+    if (!dlg && !qs) {
+      const go = d => {
+        const dest = MZG[mz.id][d], op = MZOPP[d], pos = { W: [42, Math.max(292, Math.min(394, player.y))], E: [598, Math.max(292, Math.min(394, player.y))], N: [320, 214], S: [320, 424] }[op];
+        mz.fade = { t: 0, id: dest, x: pos[0], y: pos[1], dir: { N: 'up', S: 'down', E: 'right', W: 'left' }[d], sw: false }; mzSteps++; if (ab) trail.push({ from: mz.id, d });
+      };
+      if (lx < 10 && mz.id === 0) { if (ab) startTrans(6700, 300, 'down', () => { ab = null; trail = []; qs = { st: 'stuck', t: 0 }; startMusic('chase'); }); else startTrans(6735, 214, 'down', () => { startMusic('kpz'); loopEntered = false; }); }
+      else if (lx < 10 && mzHas('W')) go('W');
+      else if (lx > 630 && mzHas('E')) go('E');
+      else if (player.y < 200 && lx > 298 && lx < 342 && mzHas('N')) go('N');
+      else if (player.y > 446 && lx > 294 && lx < 346 && mzHas('S')) go('S');
+      else if (mz.id === MZ_T && !intSeen && lx > 200) {
+        intSeen = true; player.moving = false; player.phase = 0;
+        openDialog(['Тесная комната. Воздух с зеленоватым привкусом. К стулу привязан боец в тёмном балахоне с красным глазом на маске. От баллона с газом к его маске тянется шланг.',
+          'Над ним стоит КСС — белый камуфляж, красные очки, пистолет в руке. Его палец лежит на вентиле.',
+          { n: 'КСС', t: 'Имя. Подразделение. Где остальные. Ещё одна порция — и ты заговоришь.' },
+          { n: 'MWA', t: '...кха... кха... Мне... нечего... добавить...' },
+          { n: 'Фумо', t: 'Он травит его газом! Это ужасно... Надо его остановить!' },
+          { n: 'КСС', t: '...А это ещё кто? TFB? Здесь? Свидетелей мне не нужно.' },
+          { n: 'Фумо', t: 'Он гораздо опаснее кадета! Выбей у него оружие!' }], startKB);
+      } else if (mzSteps >= 14 && !lostTold) {
+        lostTold = true;
+        openDialog([{ n: 'Фумо', t: 'Слушай... Комнаты одинаковые, а проходы будто меняются местами. Мы точно ходим кругами!' }, { n: 'Фумо', t: 'Запоминай красные стрелки «ДОПРОС» — они не врут. Или... вернись к выходу.' }]);
+      } else if (mzSteps >= 3 && !arrowTold && mzArrow(mz.id) && mz.id % 4 !== 2 && mz.id !== 0) {
+        arrowTold = true;
+        openDialog([{ n: 'Фумо', t: 'Смотри, красные стрелки на стене: «ДОПРОС». Не нравится мне это... но там могут быть ответы.' }]);
+      }
+    }
+  }
+  return false;
+}
+function drawMazeHud() {
+  if (haveCode) {
+    ctx.fillStyle = '#e8d070'; ctx.font = 'bold 14px "Courier New", monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillText('КОД ОРУЖЕЙНОЙ: 4719', 14, 98);
+  }
+  if (mz.fade) {
+    const t = mz.fade.t, a = t < 0.25 ? t / 0.25 : Math.max(0, (0.5 - t) / 0.25);
+    ctx.fillStyle = 'rgba(0,0,0,' + a + ')'; ctx.fillRect(0, 0, 640, 480);
+  }
+}
+const MZ_NOTES = [
+  ['Под потолком мигает лампа. Кто-то выцарапал на стене: «ЗДЕСЬ НЕ ДЫШАТЬ».'], ['На полу тёмное пятно. Его пытались оттереть. Безуспешно.'],
+  ['Номерки на камерах стёрты почти полностью.'], ['К решётке привязана записка: «Не верь белым робам».'],
+  ['Тишина такая, что слышно собственное сердце.'], ['Из камеры капает вода. Кап... кап...'], ['Кто-то нацарапал стрелку и слово «ДОПРОС». Стрелка ведёт дальше.']
+];
+SPOTS.push(
+  { x: MX0 + 320, y: 262, r: 140, cond: () => player.x >= 9200 && !(mz.id === MZ_T) && !qs && !mz.fade,
+    lines: () => (mz.id === 0) ? ['Вход в КПЗ. Дверь за спиной заварена с обеих сторон.', { n: 'Фумо', t: 'Назад пути нет. Только вперёд — куда бы это ни вело.' }] : MZ_NOTES[(mz.id * 3) % MZ_NOTES.length] },
+  { x: MX0 + 160, y: 290, r: 80, cond: () => player.x >= 9200 && mz.id === MZ_T && !qs, lines: ['Стол допросчика: нож, лампа, пустая банка из-под оливок и чьи-то записи. Все страницы исписаны одним и тем же вопросом.'] },
+  { x: MX0 + 170, y: 262, r: 70, cond: () => player.x >= 9200 && mz.id === MZ_T && !qs, lines: ['Доска с фотографиями. Красная нить тянется между снимками бойцов TFB, MWA и... тебя?', { n: 'Фумо', t: 'Не смотри туда. Идём дальше.' }] }
+);
+
 let last = performance.now();
 function loop(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
@@ -3055,6 +4246,13 @@ function loop(now) {
   } else if (mode === 'battle') {
     updateBattle(dt);
     drawBattle();
+  } else if (mode === 'kbattle') {
+    updateKB(dt);
+    drawKB();
+  } else if (mode === 'obattle') {
+    worldClock += dt; updateOB(dt);
+    if (ob) drawOB();
+    else drawGame();
   } else {
     updateGame(dt);
     drawGame();
